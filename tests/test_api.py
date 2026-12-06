@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from config import MAX_BODY_BYTES, MAX_UPLOAD_FILE_BYTES
 from conftest import make_synthetic_image_bytes
 
 pytestmark = pytest.mark.api
@@ -124,6 +125,10 @@ def test_reject_unsupported_corrupted_and_oversized_uploads(live_server):
     assert st == 400
     assert "Could not decode" in json.loads(raw)["error"]
 
+    # Limits must be at least 500 MB
+    assert MAX_UPLOAD_FILE_BYTES >= 500 * 1024 * 1024
+    assert MAX_BODY_BYTES >= 500 * 1024 * 1024
+
     # Oversized Content-Length (> MAX_BODY_BYTES)
     st_big, _, _ = _request(
         f"{url}/api/images",
@@ -131,7 +136,7 @@ def test_reject_unsupported_corrupted_and_oversized_uploads(live_server):
         body=b"{}",
         headers={
             "Content-Type": "application/json",
-            "Content-Length": str(200 * 1024 * 1024),
+            "Content-Length": str(MAX_BODY_BYTES + 1),
             "X-BlurStudio-Token": token,
         },
     )

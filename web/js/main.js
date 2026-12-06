@@ -151,21 +151,47 @@ function renderGallery() {
     updateButtons();
 }
 
+function buildUploadBatches(files, maxBatchBytes = 128 * 1024 * 1024) {
+    const batches = [];
+    let current = [];
+    let currentBytes = 0;
+    for (const file of files) {
+        const size = file.size || 0;
+        if (current.length > 0 && currentBytes + size > maxBatchBytes) {
+            batches.push(current);
+            current = [];
+            currentBytes = 0;
+        }
+        current.push(file);
+        currentBytes += size;
+    }
+    if (current.length > 0) {
+        batches.push(current);
+    }
+    return batches;
+}
+
 async function handleFiles(fileList) {
     const files = Array.from(fileList || []);
     if (files.length === 0) return;
     showToast(`Processing ${files.length} ${files.length === 1 ? 'photo' : 'photos'} locally...`);
+    let processedCount = 0;
     try {
-        const res = await api.uploadFiles(files);
-        if (Array.isArray(res.images) && res.images.length > 0) {
-            images.push(...res.images);
-            renderGallery();
-            showToast(`Processed ${res.images.length} ${res.images.length === 1 ? 'photo' : 'photos'}.`, { type: 'success' });
-        }
-        if (Array.isArray(res.errors) && res.errors.length > 0) {
-            for (const err of res.errors) {
-                showToast(`${err.filename}: ${err.error}`, { type: 'error' });
+        for (const batch of buildUploadBatches(files)) {
+            const res = await api.uploadFiles(batch);
+            if (Array.isArray(res.images) && res.images.length > 0) {
+                images.push(...res.images);
+                processedCount += res.images.length;
+                renderGallery();
             }
+            if (Array.isArray(res.errors) && res.errors.length > 0) {
+                for (const err of res.errors) {
+                    showToast(`${err.filename}: ${err.error}`, { type: 'error' });
+                }
+            }
+        }
+        if (processedCount > 0) {
+            showToast(`Processed ${processedCount} ${processedCount === 1 ? 'photo' : 'photos'}.`, { type: 'success' });
         }
     } catch (err) {
         showToast(err.message, { type: 'error' });
