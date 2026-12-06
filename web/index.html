@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{CSRF_TOKEN}}">
+    <title>Blur Studio v{{APP_VERSION}}</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v={{APP_VERSION}}">
+    <link rel="stylesheet" href="/static/fonts/fonts.css?v={{APP_VERSION}}">
+    <link rel="stylesheet" href="/static/css/style.css?v={{APP_VERSION}}">
+</head>
+<body>
+    <div class="app-shell">
+        <header class="app-header">
+            <div class="header-brand">
+                <div class="logo-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 3c5 3 8 4 8 8.5 0 6.5-3.5 10.5-8 12.5-4.5-2-8-6-8-12.5C4 7 7 6 12 3z"/>
+                        <rect x="8.5" y="10" width="7" height="5" rx="1.5"/>
+                    </svg>
+                </div>
+                <div class="brand-title">
+                    <h1>Blur Studio</h1>
+                    <span class="version-tag">v{{APP_VERSION}}</span>
+                </div>
+            </div>
+
+            <div class="status-pill" id="model-status-pill">
+                <span class="status-dot"></span>
+                <span id="model-status-text">Offline · NudeNet 320n</span>
+            </div>
+
+            <div class="header-actions">
+                <input type="file" id="file-input" multiple accept=".jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp" hidden>
+                <button type="button" class="btn btn-primary" id="btn-add-images">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+                    <span>Add images</span>
+                </button>
+                <button type="button" class="btn btn-ghost" id="btn-clear-all" hidden>Clear</button>
+            </div>
+        </header>
+
+        <div class="warning-banner" role="note" id="review-warning-banner">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                <line x1="12" y1="9" x2="12" y2="13"/>
+                <line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+            <span>Automated detection can miss sensitive areas (small details, partial views, reflections). Please review every blurred photo before export.</span>
+        </div>
+
+        <main class="workspace" id="workspace">
+            <section class="drop-zone" id="drop-zone" tabindex="0" aria-label="Drop images here or click Add images">
+                <div class="drop-zone-inner">
+                    <div class="drop-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.6">
+                            <path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/>
+                            <path d="M12 12v9"/>
+                            <path d="m16 16-4-4-4 4"/>
+                        </svg>
+                    </div>
+                    <h2>Drag &amp; drop photos here</h2>
+                    <p>or click <strong>Add images</strong> to select multiple files</p>
+                    <span class="format-chips">JPG · PNG · WebP · TIFF · BMP · 100% Local Offline</span>
+                </div>
+            </section>
+
+            <section class="gallery-section" id="gallery-section" hidden>
+                <div class="gallery-toolbar">
+                    <div class="gallery-summary" id="gallery-summary">0 photos</div>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-add-more">Add more images</button>
+                </div>
+                <div class="gallery-grid" id="gallery-grid"></div>
+            </section>
+        </main>
+
+        <footer class="output-bar">
+            <div class="output-bar-group">
+                <label for="output-dir-input" class="output-label">Output folder</label>
+                <input type="text" id="output-dir-input" class="text-input" placeholder="Choose an output folder..." spellcheck="false">
+                <button type="button" class="btn btn-secondary" id="btn-choose-folder">Choose folder</button>
+            </div>
+            <div class="output-bar-actions">
+                <button type="button" class="btn btn-primary" id="btn-save-all" disabled>
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                    <span>Save all</span>
+                </button>
+            </div>
+        </footer>
+    </div>
+
+    <!-- Drag-and-drop full window overlay when gallery is populated -->
+    <div class="drag-overlay" id="drag-overlay" hidden>
+        <div class="drag-overlay-box">Drop photos to process locally</div>
+    </div>
+
+    <!-- Full-screen comparison modal -->
+    <div class="modal-backdrop" id="review-modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-filename">
+        <div class="modal-dialog">
+            <header class="modal-header">
+                <div class="modal-title-group">
+                    <h2 id="modal-filename">image.jpg</h2>
+                    <span class="modal-counter" id="modal-counter">1 / 1</span>
+                    <div class="modal-badges" id="modal-badges"></div>
+                </div>
+                <div class="modal-controls">
+                    <div class="view-toggle" role="group" aria-label="Comparison mode">
+                        <button type="button" class="toggle-btn active" id="btn-view-side" data-mode="side">Side-by-side</button>
+                        <button type="button" class="toggle-btn" id="btn-view-slider" data-mode="slider">Compare slider</button>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-modal-prev" title="Previous (Left arrow)">←</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-modal-next" title="Next (Right arrow)">→</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-modal-save" title="Save this photo (S)">Save</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-modal-close" title="Close (Esc)">✕</button>
+                </div>
+            </header>
+
+            <div class="modal-body">
+                <!-- Mode 1: Original next to Blurred -->
+                <div class="compare-side-by-side" id="view-side-container">
+                    <figure class="compare-pane">
+                        <figcaption>Original</figcaption>
+                        <div class="pane-img-wrap">
+                            <img id="modal-orig-img" alt="Original photo">
+                        </div>
+                    </figure>
+                    <figure class="compare-pane">
+                        <figcaption>Blurred</figcaption>
+                        <div class="pane-img-wrap">
+                            <img id="modal-blurred-img" alt="Blurred photo">
+                        </div>
+                    </figure>
+                </div>
+
+                <!-- Mode 2: Interactive Compare Slider -->
+                <div class="compare-slider-stage" id="view-slider-container" hidden>
+                    <div class="slider-frame" id="slider-frame">
+                        <img id="slider-orig-img" class="slider-img slider-img-orig" alt="Original photo" draggable="false">
+                        <img id="slider-blurred-img" class="slider-img slider-img-blurred" alt="Blurred photo" draggable="false">
+                        <span class="slider-tag slider-tag-left">Original</span>
+                        <span class="slider-tag slider-tag-right">Blurred</span>
+                        <div class="slider-divider" id="slider-divider" role="slider" tabindex="0" aria-label="Comparison split position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+                            <div class="slider-handle">⇄</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <footer class="modal-footer">
+                <div class="sensitivity-control">
+                    <div class="sensitivity-labels">
+                        <label for="sensitivity-slider">Detection sensitivity</label>
+                        <span class="sensitivity-value" id="sensitivity-value">73% (threshold 0.20)</span>
+                        <span class="region-count" id="region-count">0 of 0 regions blurred</span>
+                    </div>
+                    <input type="range" id="sensitivity-slider" min="0" max="100" step="1" value="73">
+                </div>
+                <div class="shortcuts-hint">
+                    <span>←/→ Navigate</span>
+                    <span>V Mode</span>
+                    <span>S Save</span>
+                    <span>Esc Close</span>
+                </div>
+            </footer>
+        </div>
+    </div>
+
+    <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+    <script type="module" src="/static/js/main.js?v={{APP_VERSION}}"></script>
+</body>
+</html>

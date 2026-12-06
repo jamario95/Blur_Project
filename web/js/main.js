@@ -1,0 +1,319 @@
+// Blur Studio — Main UI controller
+
+import * as api from './api.js';
+import { createReviewModal } from './modal.js';
+
+const fileInput = document.getElementById('file-input');
+const btnAddImages = document.getElementById('btn-add-images');
+const btnAddMore = document.getElementById('btn-add-more');
+const btnClearAll = document.getElementById('btn-clear-all');
+const dropZone = document.getElementById('drop-zone');
+const dragOverlay = document.getElementById('drag-overlay');
+
+const gallerySection = document.getElementById('gallery-section');
+const gallerySummary = document.getElementById('gallery-summary');
+const galleryGrid = document.getElementById('gallery-grid');
+
+const outputDirInput = document.getElementById('output-dir-input');
+const btnChooseFolder = document.getElementById('btn-choose-folder');
+const btnSaveAll = document.getElementById('btn-save-all');
+
+const modelStatusPill = document.getElementById('model-status-pill');
+const modelStatusText = document.getElementById('model-status-text');
+const toastContainer = document.getElementById('toast-container');
+
+let images = [];
+let dragCounter = 0;
+
+function showToast(message, { type = 'info', folderPath = null, duration = 4500 } = {}) {
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+
+    const text = document.createElement('span');
+    text.textContent = message;
+    toast.appendChild(text);
+
+    if (folderPath) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-secondary btn-sm';
+        btn.textContent = 'Open folder';
+        btn.addEventListener('click', () => {
+            api.openFolder(folderPath).catch((err) => showToast(err.message, { type: 'error' }));
+        });
+        toast.appendChild(btn);
+    }
+
+    toastContainer.appendChild(toast);
+    setTimeout(() => {
+        toast.remove();
+    }, duration);
+}
+
+function updateButtons() {
+    const hasImages = images.length > 0;
+    const hasOutputDir = Boolean(outputDirInput.value.trim());
+    dropZone.hidden = hasImages;
+    gallerySection.hidden = !hasImages;
+    btnClearAll.hidden = !hasImages;
+    btnSaveAll.disabled = !hasImages || !hasOutputDir;
+}
+
+function renderSummary() {
+    const total = images.length;
+    const noDet = images.filter((i) => i.no_detections).length;
+    const check = images.filter((i) => i.needs_check).length;
+    const parts = [`${total} ${total === 1 ? 'photo' : 'photos'}`];
+    if (noDet > 0) parts.push(`${noDet} no detections`);
+    if (check > 0) parts.push(`${check} need check`);
+    gallerySummary.textContent = parts.join(' · ');
+}
+
+function createCard(rec) {
+    const card = document.createElement('article');
+    card.className = 'image-card' + (rec.no_detections ? ' no-detections' : '');
+    card.dataset.id = rec.id;
+
+    const thumbWrap = document.createElement('div');
+    thumbWrap.className = 'card-thumb-wrap';
+    thumbWrap.addEventListener('click', () => modal.open(rec.id));
+
+    const img = document.createElement('img');
+    img.src = rec.thumb_url;
+    img.alt = rec.filename;
+    img.loading = 'lazy';
+    thumbWrap.appendChild(img);
+
+    const badges = document.createElement('div');
+    badges.className = 'card-badges';
+    if (rec.no_detections) {
+        const b = document.createElement('span');
+        b.className = 'badge badge-danger';
+        b.textContent = '0 blurred · None';
+        badges.appendChild(b);
+    } else {
+        const b = document.createElement('span');
+        b.className = 'badge badge-ok';
+        b.textContent = `${rec.blurred_count} blurred`;
+        badges.appendChild(b);
+    }
+    if (rec.needs_check) {
+        const w = document.createElement('span');
+        w.className = 'badge badge-warning';
+        w.textContent = 'Check';
+        badges.appendChild(w);
+    }
+    thumbWrap.appendChild(badges);
+
+    const body = document.createElement('div');
+    body.className = 'card-body';
+
+    const title = document.createElement('div');
+    title.className = 'card-filename';
+    title.title = rec.filename;
+    title.textContent = rec.filename;
+
+    const meta = document.createElement('div');
+    meta.className = 'card-meta';
+    const dims = document.createElement('span');
+    dims.textContent = `${rec.width}×${rec.height}`;
+    const sens = document.createElement('span');
+    sens.textContent = `${rec.blurred_count}/${rec.total_candidates} (${rec.sensitivity}%)`;
+    meta.append(dims, sens);
+
+    const actions = document.createElement('div');
+    actions.className = 'card-actions';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn btn-secondary btn-sm';
+    saveBtn.textContent = 'Save';
+    saveBtn.addEventListener('click', () => handleSave(rec.id));
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'btn btn-ghost btn-sm';
+    removeBtn.textContent = 'Remove';
+    removeBtn.addEventListener('click', () => handleRemove(rec.id));
+
+    actions.append(saveBtn, removeBtn);
+    body.append(title, meta, actions);
+    card.append(thumbWrap, body);
+    return card;
+}
+
+function renderGallery() {
+    galleryGrid.replaceChildren();
+    for (const rec of images) {
+        galleryGrid.appendChild(createCard(rec));
+    }
+    renderSummary();
+    updateButtons();
+}
+
+async function handleFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    showToast(`Processing ${files.length} ${files.length === 1 ? 'photo' : 'photos'} locally...`);
+    try {
+        const res = await api.uploadFiles(files);
+        if (Array.isArray(res.images) && res.images.length > 0) {
+            images.push(...res.images);
+            renderGallery();
+            showToast(`Processed ${res.images.length} ${res.images.length === 1 ? 'photo' : 'photos'}.`, { type: 'success' });
+        }
+        if (Array.isArray(res.errors) && res.errors.length > 0) {
+            for (const err of res.errors) {
+                showToast(`${err.filename}: ${err.error}`, { type: 'error' });
+            }
+        }
+    } catch (err) {
+        showToast(err.message, { type: 'error' });
+    } finally {
+        fileInput.value = '';
+    }
+}
+
+async function handleRemove(imageId) {
+    try {
+        await api.deleteImage(imageId);
+        images = images.filter((i) => i.id !== imageId);
+        renderGallery();
+    } catch (err) {
+        showToast(err.message, { type: 'error' });
+    }
+}
+
+async function handleSave(imageId = null) {
+    const outDir = outputDirInput.value.trim();
+    if (!outDir) {
+        showToast('Please choose an output folder first.', { type: 'error' });
+        return;
+    }
+    try {
+        const res = await api.saveImages(outDir, imageId);
+        const count = res.count || 0;
+        const msg = count === 1 && res.saved?.[0]
+            ? `Saved ${res.saved[0].output_name}`
+            : `Saved ${count} blurred photos`;
+        showToast(msg, { type: 'success', folderPath: res.output_dir });
+    } catch (err) {
+        showToast(err.message, { type: 'error' });
+    }
+}
+
+const modal = createReviewModal({
+    getImages: () => images,
+    onSensitivityCommit: async (imageId, sensitivity) => {
+        try {
+            const res = await api.updateSensitivity(imageId, sensitivity);
+            const updated = res.image;
+            const idx = images.findIndex((i) => i.id === imageId);
+            if (idx !== -1) {
+                images[idx] = updated;
+                renderGallery();
+            }
+            return updated;
+        } catch (err) {
+            showToast(err.message, { type: 'error' });
+            throw err;
+        }
+    },
+    onSaveSingle: (imageId) => handleSave(imageId),
+});
+
+btnAddImages.addEventListener('click', () => fileInput.click());
+btnAddMore.addEventListener('click', () => fileInput.click());
+dropZone.addEventListener('click', () => fileInput.click());
+dropZone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        fileInput.click();
+    }
+});
+
+fileInput.addEventListener('change', () => handleFiles(fileInput.files));
+
+btnClearAll.addEventListener('click', async () => {
+    try {
+        await api.clearImages();
+        images = [];
+        modal.close();
+        renderGallery();
+    } catch (err) {
+        showToast(err.message, { type: 'error' });
+    }
+});
+
+btnChooseFolder.addEventListener('click', async () => {
+    try {
+        const res = await api.chooseFolder();
+        if (res.success && res.path) {
+            outputDirInput.value = res.path;
+            updateButtons();
+        }
+    } catch (err) {
+        showToast(err.message, { type: 'error' });
+    }
+});
+
+outputDirInput.addEventListener('input', updateButtons);
+outputDirInput.addEventListener('change', () => {
+    api.setOutputDir(outputDirInput.value.trim()).catch((err) => showToast(err.message, { type: 'error' }));
+});
+
+btnSaveAll.addEventListener('click', () => handleSave(null));
+
+// Window-wide drag & drop
+window.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    dragCounter += 1;
+    if (images.length > 0) {
+        dragOverlay.hidden = false;
+    } else {
+        dropZone.classList.add('drag-over');
+    }
+});
+
+window.addEventListener('dragover', (e) => {
+    e.preventDefault();
+});
+
+window.addEventListener('dragleave', (e) => {
+    e.preventDefault();
+    dragCounter = Math.max(0, dragCounter - 1);
+    if (dragCounter === 0) {
+        dragOverlay.hidden = true;
+        dropZone.classList.remove('drag-over');
+    }
+});
+
+window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragCounter = 0;
+    dragOverlay.hidden = true;
+    dropZone.classList.remove('drag-over');
+    if (e.dataTransfer?.files?.length) {
+        handleFiles(e.dataTransfer.files);
+    }
+});
+
+async function init() {
+    try {
+        const [cfg, list] = await Promise.all([api.getConfig(), api.getImages()]);
+        if (!cfg.model_available) {
+            modelStatusPill.classList.add('error');
+            modelStatusText.textContent = 'Model missing (320n.onnx)';
+            showToast(cfg.model_error || 'NudeNet 320n.onnx model is not loaded.', { type: 'error' });
+        }
+        if (cfg.output_dir) {
+            outputDirInput.value = cfg.output_dir;
+        }
+        images = Array.isArray(list.images) ? list.images : [];
+        renderGallery();
+    } catch (err) {
+        showToast(`Failed to connect to local server: ${err.message}`, { type: 'error' });
+    }
+}
+
+init();

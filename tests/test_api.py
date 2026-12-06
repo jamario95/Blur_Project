@@ -1,0 +1,242 @@
+"""API, security, validation, and full pipeline tests."""
+
+import io
+import json
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from PIL import Image
+
+from conftest import make_synthetic_image_bytes
+
+pytestmark = pytest.mark.api
+
+
+def _request(url, *, method="GET", body=None, headers=None):
+    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, dict(err.headers), err.read()
+
+
+def _multipart_body(files):
+    boundary = "----BlurStudioTestBoundary7MA4YWxkTrZu0gW"
+    chunks = []
+    for field_name, filename, data in files:
+        chunks.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
+            f"Content-Type: application/octet-stream\r\n\r\n".encode("utf-8")
+        )
+        chunks.append(data)
+        chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
+
+
+def test_security_token_host_traversal_and_csp(live_server):
+    url = live_server["url"]
+    token = live_server["token"]
+
+    # CSP and security headers on /
+    status, headers, _ = _request(f"{url}/")
+    assert status == 200
+    assert "Content-Security-Policy" in headers
+    assert "default-src 'self'" in headers["Content-Security-Policy"]
+
+    # State-changing endpoints reject missing or wrong token
+    for endpoint, body in (
+        ("/api/clear", b"{}"),
+        ("/api/save", b'{"output_dir": "/tmp"}'),
+        ("/api/sensitivity", b'{"image_id": "x", "sensitivity": 50}'),
+        ("/api/output-dir", b'{"output_dir": "/tmp"}'),
+        ("/api/images", b"{}"),
+    ):
+        st, _, _ = _request(
+            f"{url}{endpoint}",
+            method="POST",
+            body=body,
+            headers={"Content-Type": "application/json"},
+        )
+        assert st == 403, f"Expected 403 without token on {endpoint}, got {st}"
+
+        st_bad, _, _ = _request(
+            f"{url}{endpoint}",
+            method="POST",
+            body=body,
+            headers={"Content-Type": "application/json", "X-BlurStudio-Token": "wrong-token"},
+        )
+        assert st_bad == 403, f"Expected 403 with wrong token on {endpoint}, got {st_bad}"
+
+    # Host header check
+    st_host, _, _ = _request(f"{url}/api/config", headers={"Host": "evil.example:5071"})
+    assert st_host == 403
+
+    # Cross-site fetch check
+    st_xs, _, _ = _request(f"{url}/api/images", headers={"Sec-Fetch-Site": "cross-site"})
+    assert st_xs == 403
+
+    # Path traversal protection on static files
+    for bad_path in ("/static/../main.py", "/static/%2e%2e/main.py", "/static/../../etc/passwd"):
+        st_trav, _, _ = _request(f"{url}{bad_path}")
+        assert st_trav in (403, 404)
+
+    # Valid token passes
+    st_ok, _, data_ok = _request(
+        f"{url}/api/clear",
+        method="POST",
+        body=b"{}",
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_ok == 200
+    assert json.loads(data_ok)["success"] is True
+
+
+def test_reject_unsupported_corrupted_and_oversized_uploads(live_server):
+    url = live_server["url"]
+    token = live_server["token"]
+
+    # Unsupported extension
+    ct, body = _multipart_body([("files", "malware.exe", b"MZ...")])
+    st, _, raw = _request(
+        f"{url}/api/images",
+        method="POST",
+        body=body,
+        headers={"Content-Type": ct, "X-BlurStudio-Token": token},
+    )
+    assert st == 400
+    assert "Unsupported" in json.loads(raw)["error"]
+
+    # Corrupted JPEG bytes
+    ct, body = _multipart_body([("files", "broken.jpg", b"not-a-jpeg")])
+    st, _, raw = _request(
+        f"{url}/api/images",
+        method="POST",
+        body=body,
+        headers={"Content-Type": ct, "X-BlurStudio-Token": token},
+    )
+    assert st == 400
+    assert "Could not decode" in json.loads(raw)["error"]
+
+    # Oversized Content-Length (> MAX_BODY_BYTES)
+    st_big, _, _ = _request(
+        f"{url}/api/images",
+        method="POST",
+        body=b"{}",
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": str(200 * 1024 * 1024),
+            "X-BlurStudio-Token": token,
+        },
+    )
+    assert st_big == 413
+
+
+def test_full_pipeline_process_preview_sensitivity_and_save(live_server, tmp_path):
+    url = live_server["url"]
+    token = live_server["token"]
+
+    # Clear first
+    _request(
+        f"{url}/api/clear",
+        method="POST",
+        body=b"{}",
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+
+    jpg_bytes = make_synthetic_image_bytes(800, 600, ".jpg", seed=10)
+    png_bytes = make_synthetic_image_bytes(640, 480, ".png", seed=11)
+    ct, body = _multipart_body([
+        ("files", "sample_one.JPG", jpg_bytes),
+        ("files", "sample_two.png", png_bytes),
+    ])
+
+    st, _, raw = _request(
+        f"{url}/api/images",
+        method="POST",
+        body=body,
+        headers={"Content-Type": ct, "X-BlurStudio-Token": token},
+    )
+    assert st == 200
+    uploaded = json.loads(raw)["images"]
+    assert len(uploaded) == 2
+
+    rec1 = uploaded[0]
+    assert rec1["total_candidates"] == 3  # 0.55, 0.25, 0.08
+    assert rec1["blurred_count"] == 2     # at default 0.20: 0.55 and 0.25
+    assert rec1["check_count"] == 1       # 0.25 < 0.45
+
+    # Gallery persists on GET /api/images
+    st_list, _, list_raw = _request(f"{url}/api/images")
+    assert st_list == 200
+    assert len(json.loads(list_raw)["images"]) == 2
+
+    # Previews are valid JPEG images
+    for endpoint in (rec1["orig_url"], rec1["blurred_url"], rec1["thumb_url"]):
+        st_img, headers_img, img_bytes = _request(f"{url}{endpoint}")
+        assert st_img == 200
+        assert headers_img["Content-Type"] == "image/jpeg"
+        arr = cv2.imdecode(np.frombuffer(img_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert arr is not None
+
+    # Sensitivity slider: 0% -> threshold 0.60 -> 0 blurred (above all FakeDetector scores!)
+    st_s0, _, raw_s0 = _request(
+        f"{url}/api/images/{rec1['id']}/sensitivity",
+        method="POST",
+        body=json.dumps({"sensitivity": 0}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_s0 == 200
+    updated_0 = json.loads(raw_s0)["image"]
+    assert updated_0["threshold"] == 0.60
+    assert updated_0["blurred_count"] == 0
+    assert updated_0["no_detections"] is True
+
+    # Save at 0% sensitivity
+    out_dir = tmp_path / "out"
+    st_save1, _, raw_save1 = _request(
+        f"{url}/api/save",
+        method="POST",
+        body=json.dumps({"output_dir": str(out_dir), "image_id": rec1["id"]}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_save1 == 200
+    saved1 = json.loads(raw_save1)["saved"][0]
+    assert saved1["output_name"] == "sample_one_blurred.jpg"
+    file1_bytes = Path(saved1["output_path"]).read_bytes()
+
+    # Sensitivity slider: clamped at > 100% -> threshold 0.05 -> all 3 candidates blurred
+    st_s100, _, raw_s100 = _request(
+        f"{url}/api/images/{rec1['id']}/sensitivity",
+        method="POST",
+        body=json.dumps({"sensitivity": 150}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_s100 == 200
+    updated_100 = json.loads(raw_s100)["image"]
+    assert updated_100["threshold"] == 0.05
+    assert updated_100["blurred_count"] == 3
+
+    # Save again -> must not overwrite (_2) and pixels must differ because 3 regions are now blurred
+    st_save2, _, raw_save2 = _request(
+        f"{url}/api/save",
+        method="POST",
+        body=json.dumps({"output_dir": str(out_dir), "image_id": rec1["id"]}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_save2 == 200
+    saved2 = json.loads(raw_save2)["saved"][0]
+    assert saved2["output_name"] == "sample_one_blurred_2.jpg"
+    file2_bytes = Path(saved2["output_path"]).read_bytes()
+    assert file1_bytes != file2_bytes
+
+    # Saved file is valid JPEG without EXIF
+    with Image.open(saved2["output_path"]) as im:
+        assert im.size == (800, 600)
+        assert len(im.getexif()) == 0

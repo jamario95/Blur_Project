@@ -1,0 +1,8 @@
+# Runtime dependencies, pinned to exact versions matching CropLab reference app.
+# Licenses: OpenCV (Apache 2.0), NumPy (BSD), Pillow (HPND / MIT-CMU).
+opencv-python==5.0.0.93
+# NumPy: on Apple Silicon use the macOS 11 wheel (OpenBLAS) instead of macOS 14 (Accelerate)
+# so the standalone .app runs on macOS 13+ (MIN_MACOS in config.py).
+numpy @ https://files.pythonhosted.org/packages/d4/9a/01a332ebb0899ddb14d782f86ed66d080463e5387a8778029462d1902019/numpy-2.5.5-cp313-cp313-macosx_11_0_arm64.whl#sha256=7e71ac4284c700afa654e2d15b1b174166710dca932f24045e5dc92001b5bda0 ; sys_platform == "darwin" and platform_machine == "arm64"
+numpy==2.5.5 ; sys_platform != "darwin" or platform_machine != "arm64"
+pillow==13.0.0

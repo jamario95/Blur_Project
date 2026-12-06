@@ -1,0 +1,52 @@
+# Build & packaging artifacts
+*.app/
+build/
+dist/
+*.zip
+*.spec
+*.dmg
+*.pkg
+*.tar.gz
+*.tgz
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+test-results/
+playwright-report/
+
+# Model weights & downloaded wheels (never commit weights)
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.tflite
+*.mlmodel
+*.npz
+*.whl
+models/
+
+# Photos & working directories (never commit talent / production images)
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.tif
+*.tiff
+*.bmp
+input/
+output/
+examples/
+
+# Secrets, logs, OS & IDE files
+.env
+*.pem
+*.log
+.DS_Store
+.idea/
+.vscode/
