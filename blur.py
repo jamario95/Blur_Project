@@ -44,17 +44,24 @@ def expand_box(box, width, height, ratio=BLUR_EXPAND_RATIO, min_px=BLUR_MIN_EXPA
 
 
 def _pixelate_and_blur(patch, pixel_blocks=BLUR_PIXEL_BLOCKS):
-    """Reduce patch to ~`pixel_blocks` blocks and apply strong Gaussian blur to destroy all detail."""
+    """Apply strong smooth privacy blur matching manual reference strength."""
     ph, pw = patch.shape[:2]
     blocks = max(2, int(pixel_blocks))
     small_w = max(2, min(pw, blocks))
     small_h = max(2, min(ph, blocks))
     small = cv2.resize(patch, (small_w, small_h), interpolation=cv2.INTER_AREA)
-    pixelated = cv2.resize(small, (pw, ph), interpolation=cv2.INTER_NEAREST)
 
-    sigma_x = min(65.0, max(10.0, pw * 0.16))
-    sigma_y = min(65.0, max(10.0, ph * 0.16))
-    return cv2.GaussianBlur(pixelated, (0, 0), sigmaX=sigma_x, sigmaY=sigma_y)
+    # Blur on a fast working grid proportional to patch size (avoids blocky grid artifacts on large DSLRs)
+    work_w = min(pw, max(64, blocks * 12))
+    work_h = min(ph, max(64, blocks * 12))
+    work = cv2.resize(small, (work_w, work_h), interpolation=cv2.INTER_LINEAR)
+    blurred_work = cv2.GaussianBlur(
+        work,
+        (0, 0),
+        sigmaX=max(8.0, work_w * 0.28),
+        sigmaY=max(8.0, work_h * 0.28),
+    )
+    return cv2.resize(blurred_work, (pw, ph), interpolation=cv2.INTER_CUBIC)
 
 
 def _blend_ellipse_region(out, src_img, cx, cy, rx, ry, angle_deg, clip_box=None, pixel_blocks=BLUR_PIXEL_BLOCKS):
