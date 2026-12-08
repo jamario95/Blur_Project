@@ -18,7 +18,7 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w")
@@ -243,12 +243,16 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", CSP_HEADER)
 
-    def send_json(self, data, status_code=200):
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    def send_json(self, data, status_code=200, download_filename=None):
+        pretty = download_filename is not None
+        body = json.dumps(data, indent=2 if pretty else None, ensure_ascii=False).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if download_filename:
+            safe_dl = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(download_filename).name).strip("._") or "report.json"
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_dl}"')
         self.send_security_headers()
         self.end_headers()
         self.wfile.write(body)
@@ -336,7 +340,9 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self.send_error(403, "Forbidden host")
 
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
         if (path.startswith("/api/") or path.startswith("/preview/")) and not self._fetch_site_ok():
             return self.send_error(403, "Cross-site request blocked")
 
@@ -351,6 +357,23 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
                 return self.send_json({"settings": self.server.session.get_settings()})
             if path == "/api/images":
                 return self.send_json({"images": self.server.session.list_images()})
+            if path == "/api/reports":
+                download = query.get("download", ["0"])[0] == "1"
+                return self.send_json(
+                    self.server.session.get_all_reports(),
+                    download_filename="blurstudio_reports.json" if download else None,
+                )
+            m_rep = re.fullmatch(r"/api/images/([a-zA-Z0-9_-]+)/report", path)
+            if m_rep:
+                report = self.server.session.get_image_report(m_rep.group(1))
+                if report is None:
+                    return self.send_json({"error": "Image not found"}, status_code=404)
+                download = query.get("download", ["0"])[0] == "1"
+                stem = Path(report["image"]["filename"]).stem or report["image"]["id"]
+                return self.send_json(
+                    report,
+                    download_filename=f"{stem}_report.json" if download else None,
+                )
             if path.startswith("/preview/"):
                 return self._get_preview(path)
             return self.send_error(404, "Not found")

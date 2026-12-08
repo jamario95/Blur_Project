@@ -129,3 +129,30 @@ export function saveImages(outputDir, imageId = null) {
     }
     return postJson('/api/save', body);
 }
+
+export async function downloadReport(imageId = null) {
+    const url = imageId
+        ? `/api/images/${encodeURIComponent(imageId)}/report?download=1`
+        : '/api/reports?download=1';
+    const resp = await fetch(url);
+    if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        throw new Error(data.error || `Failed to export report (${resp.status})`);
+    }
+    const blob = await resp.blob();
+    const disp = resp.headers.get('Content-Disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/i);
+    const filename = match ? match[1] : (imageId ? 'photo_report.json' : 'blurstudio_reports.json');
+    const objUrl = URL.createObjectURL(blob);
+    try {
+        const a = document.createElement('a');
+        a.href = objUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+    } finally {
+        setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+    }
+    return filename;
+}

@@ -5,6 +5,7 @@ export function createReviewModal({
     onSensitivityCommit,
     onRegionAction,
     onSaveSingle,
+    onExportReport,
 }) {
     const backdrop = document.getElementById('review-modal');
     const filenameEl = document.getElementById('modal-filename');
@@ -46,6 +47,7 @@ export function createReviewModal({
 
     const btnPrev = document.getElementById('btn-modal-prev');
     const btnNext = document.getElementById('btn-modal-next');
+    const btnExportJson = document.getElementById('btn-modal-export-json');
     const btnSave = document.getElementById('btn-modal-save');
     const btnClose = document.getElementById('btn-modal-close');
 
@@ -572,6 +574,11 @@ export function createReviewModal({
     btnSave.addEventListener('click', () => {
         if (currentId) onSaveSingle(currentId);
     });
+    if (btnExportJson) {
+        btnExportJson.addEventListener('click', () => {
+            if (currentId && onExportReport) onExportReport(currentId);
+        });
+    }
 
     backdrop.addEventListener('click', (e) => {
         if (e.target === backdrop) close();

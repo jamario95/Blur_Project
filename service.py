@@ -1,6 +1,7 @@
 """Blur Studio — session state, editable parameters, model switching, and region editing."""
 
 import atexit
+import json
 import logging
 import shutil
 import tempfile
@@ -9,12 +10,15 @@ import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 import cv2
 
 from blur import apply_blur
 from config import (
+    APP_NAME,
+    APP_VERSION,
     BLUR_EXPAND_RATIO,
     BLUR_PIXEL_BLOCKS,
     CHECK_CONFIDENCE,
@@ -26,6 +30,7 @@ from config import (
     MAX_UPLOAD_FILE_BYTES,
     MODEL_640_PATH,
     MODEL_MODES,
+    POSE_KP_CONF,
     TARGET_CLASSES,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
@@ -33,6 +38,7 @@ from config import (
 from detector import NudeNetDetector, PersonSegmenter, PoseDetector
 from geometry import (
     ALLOWED_BLUR_CLASSES,
+    diagnose_detections,
     filter_active_detections,
     plan_safety_regions,
 )
@@ -71,6 +77,7 @@ def default_session_settings(model_mode=None):
         "genital_ok_score": GENITAL_OK_SCORE,
         "blur_expand_ratio": BLUR_EXPAND_RATIO,
         "blur_pixel_blocks": BLUR_PIXEL_BLOCKS,
+        "save_json_sidecar": True,
     }
 
 
@@ -311,6 +318,163 @@ class ImageRecord:
             "blurred_url": f"/preview/{self.id}/blurred?v={self.revision}",
         }
 
+    def build_report(self, settings=None, export_info=None):
+        """Return full diagnostic verification JSON dict (parameters, QC, all candidates, and edits)."""
+        cfg = dict(settings or {})
+        summary = self.to_dict(settings=cfg)
+        active_dets, active_safety, active_manual, ui_regions, qc_flags = self.resolve_render_plan(settings=cfg)
+
+        diag_rows = diagnose_detections(
+            self._indexed_candidates(),
+            self.persons,
+            self.context_detections,
+            self.threshold,
+            settings=cfg,
+        )
+        diag_by_id = {row["id"]: row for row in diag_rows}
+
+        candidates_detail = []
+        for idx, raw_cand in enumerate(self.candidates):
+            rid = f"cand_{idx}"
+            if rid in self.deleted_region_ids:
+                decision = "deleted_by_user"
+                effective_box = [int(v) for v in raw_cand["box"]]
+                person_idx = None
+            else:
+                d_row = diag_by_id.get(rid, {})
+                decision = d_row.get("decision", "filtered")
+                if decision == "kept" and rid in self.disabled_region_ids:
+                    decision = "disabled_by_user"
+                effective_box = d_row.get("box") or [int(v) for v in self.box_overrides.get(rid, raw_cand["box"])]
+                person_idx = d_row.get("person_index")
+            candidates_detail.append({
+                "id": rid,
+                "label": raw_cand["label"],
+                "score": round(float(raw_cand["score"]), 4),
+                "original_box": [int(v) for v in raw_cand["box"]],
+                "effective_box": effective_box,
+                "norm_box": self._norm_box(effective_box),
+                "moved_or_resized": rid in self.box_overrides,
+                "person_index": person_idx,
+                "decision": decision,
+            })
+
+        raw_safety, _ = plan_safety_regions(
+            self.candidates,
+            self.persons,
+            (self.height, self.width),
+            self.threshold,
+            settings=cfg,
+            context_detections=self.context_detections,
+            active_override=active_dets,
+        )
+        safety_detail = []
+        for idx, reg in enumerate(raw_safety):
+            rid = f"safety_{reg['kind']}_{idx}"
+            if rid in self.deleted_region_ids:
+                status = "deleted_by_user"
+            elif rid in self.disabled_region_ids:
+                status = "disabled_by_user"
+            else:
+                status = "active"
+            eff_box = list(self.box_overrides.get(rid, reg.get("box") or [0, 0, 0, 0]))
+            safety_detail.append({
+                "id": rid,
+                "kind": reg["kind"],
+                "status": status,
+                "box": [int(v) for v in eff_box],
+                "norm_box": self._norm_box(eff_box),
+                "moved_or_resized": rid in self.box_overrides,
+                "center": [round(float(v), 2) for v in (reg.get("center") or [])],
+                "semi_x": round(float(reg["semi_x"]), 2) if reg.get("semi_x") is not None else None,
+                "semi_y": round(float(reg["semi_y"]), 2) if reg.get("semi_y") is not None else None,
+                "angle_deg": round(float(reg["angle_deg"]), 2) if reg.get("angle_deg") is not None else None,
+                "facing": reg.get("facing"),
+                "facing_source": reg.get("facing_source"),
+                "flags": list(reg.get("flags") or []),
+            })
+
+        persons_detail = [
+            {
+                "index": idx,
+                "box": [round(float(v), 2) for v in p.get("box", [])],
+                "score": round(float(p.get("score", 0.0)), 4),
+                "keypoints_count": sum(
+                    1 for kp in (p.get("kpts") or [])
+                    if len(kp) >= 3 and float(kp[2]) >= POSE_KP_CONF
+                ),
+            }
+            for idx, p in enumerate(self.persons)
+        ]
+
+        context_detail = [
+            {
+                "label": c["label"],
+                "score": round(float(c["score"]), 4),
+                "box": [int(v) for v in c["box"]],
+                "norm_box": self._norm_box(c["box"]),
+            }
+            for c in self.context_detections
+        ]
+
+        report = {
+            "schema_version": "1.0",
+            "app_name": APP_NAME,
+            "app_version": APP_VERSION,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "image": {
+                "id": self.id,
+                "filename": self.filename,
+                "width": self.width,
+                "height": self.height,
+                "revision": self.revision,
+            },
+            "parameters": {
+                **cfg,
+                "image_threshold": round(self.threshold, 4),
+                "image_sensitivity": self.sensitivity,
+                "excluded_classes": ["MALE_BREAST_EXPOSED"],
+                "person_mask_available": self.person_mask_path.is_file(),
+            },
+            "assessment": {
+                "blurred_count": summary["blurred_count"],
+                "total_candidates": summary["total_candidates"],
+                "safety_count": len(active_safety),
+                "manual_count": len(active_manual),
+                "persons_count": len(self.persons),
+                "check_count": summary["check_count"],
+                "needs_check": summary["needs_check"],
+                "no_detections": summary["no_detections"],
+                "qc_flags": qc_flags,
+                "has_region_edits": summary["has_region_edits"],
+                "raw_candidates_count": len(self.candidates),
+                "context_detections_count": len(self.context_detections),
+            },
+            "regions": ui_regions,
+            "diagnostics": {
+                "candidates": candidates_detail,
+                "safety_regions": safety_detail,
+                "context_detections": context_detail,
+                "persons": persons_detail,
+                "manual_edits": {
+                    "disabled_region_ids": sorted(self.disabled_region_ids),
+                    "deleted_region_ids": sorted(self.deleted_region_ids),
+                    "box_overrides": {k: [int(x) for x in v] for k, v in self.box_overrides.items()},
+                    "manual_boxes": [
+                        {
+                            "id": m["id"],
+                            "box": [int(x) for x in m["box"]],
+                            "disabled": m["id"] in self.disabled_region_ids,
+                        }
+                        for m in self.manual_boxes
+                    ],
+                },
+            },
+        }
+        if export_info:
+            report["export"] = dict(export_info)
+        return report
+
 
 class _ImageCache:
     """Small thread-safe LRU cache for decoded full-resolution images."""
@@ -507,6 +671,7 @@ class BlurSession:
                     "suppress_male_chest",
                     "suppress_limb_fp",
                     "use_person_segmentation",
+                    "save_json_sidecar",
                 ):
                     if bool_key in payload:
                         new_cfg[bool_key] = bool(payload[bool_key])
@@ -739,6 +904,34 @@ class BlurSession:
         self.output_dir = str(path)
         return self.output_dir
 
+    def get_image_report(self, image_id):
+        """Return full diagnostic JSON report for one image, or None if not found."""
+        rec = self.get_record(image_id)
+        if rec is None:
+            return None
+        settings = self.get_settings()
+        with rec.lock:
+            return rec.build_report(settings=settings)
+
+    def get_all_reports(self):
+        """Return full diagnostic JSON reports for all images in the current session."""
+        settings = self.get_settings()
+        with self._lock:
+            records = list(self._images.values())
+        reports = []
+        for rec in records:
+            with rec.lock:
+                reports.append(rec.build_report(settings=settings))
+        return {
+            "schema_version": "1.0",
+            "app_name": APP_NAME,
+            "app_version": APP_VERSION,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "count": len(reports),
+            "settings": settings,
+            "reports": reports,
+        }
+
     def save_images(self, output_dir, image_id=None):
         """Render and save full-resolution blurred JPEG(s) without overwriting existing files."""
         out_text = str(output_dir or "").strip() or self.output_dir
@@ -751,6 +944,7 @@ class BlurSession:
         self.output_dir = str(out_path)
 
         settings = self.get_settings()
+        save_sidecar = bool(settings.get("save_json_sidecar", True))
         if image_id:
             rec = self.get_record(image_id)
             if rec is None:
@@ -782,14 +976,30 @@ class BlurSession:
                 jpeg_bytes = encode_export_jpeg(blurred_bgr, icc_profile=icc)
                 dest = unique_output_path(out_path, rec.filename)
                 dest.write_bytes(jpeg_bytes)
-                saved.append({
+                entry = {
                     "id": rec.id,
                     "source": rec.filename,
                     "output_name": dest.name,
                     "output_path": str(dest),
                     "blurred_count": len(active_dets) + len(active_manual),
                     "safety_count": len(active_safety),
-                })
+                }
+                if save_sidecar:
+                    report_dest = dest.with_suffix(".json")
+                    report_data = rec.build_report(
+                        settings=settings,
+                        export_info={
+                            "output_name": dest.name,
+                            "output_path": str(dest),
+                        },
+                    )
+                    report_dest.write_text(
+                        json.dumps(report_data, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    entry["report_name"] = report_dest.name
+                    entry["report_path"] = str(report_dest)
+                saved.append(entry)
 
         return {
             "success": True,

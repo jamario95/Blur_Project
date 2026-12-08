@@ -247,10 +247,32 @@ def test_full_pipeline_process_preview_sensitivity_and_save(live_server, tmp_pat
     file2_bytes = Path(saved2["output_path"]).read_bytes()
     assert file1_bytes != file2_bytes
 
-    # Saved file is valid JPEG without EXIF
+    # Saved file is valid JPEG without EXIF, plus automatic JSON diagnostic sidecar
     with Image.open(saved2["output_path"]) as im:
         assert im.size == (800, 600)
         assert len(im.getexif()) == 0
+    assert saved2["report_name"] == "sample_one_blurred_2.json"
+    sidecar = json.loads(Path(saved2["report_path"]).read_text(encoding="utf-8"))
+    assert sidecar["image"]["filename"] == "sample_one.JPG"
+    assert sidecar["parameters"]["image_threshold"] == 0.05
+    assert sidecar["assessment"]["blurred_count"] == 3
+    assert len(sidecar["diagnostics"]["candidates"]) == 3
+    assert all(c["decision"] == "kept" for c in sidecar["diagnostics"]["candidates"])
+    assert sidecar["export"]["output_name"] == "sample_one_blurred_2.jpg"
+
+    # Per-image and all-images diagnostic report API endpoints
+    st_rep, hdr_rep, raw_rep = _request(f"{url}/api/images/{rec1['id']}/report?download=1")
+    assert st_rep == 200
+    assert "attachment;" in hdr_rep.get("Content-Disposition", "")
+    rep_json = json.loads(raw_rep)
+    assert rep_json["parameters"]["model_mode"] == "320n_hq"
+    assert rep_json["diagnostics"]["persons"][0]["keypoints_count"] >= 7
+
+    st_all, _, raw_all = _request(f"{url}/api/reports")
+    assert st_all == 200
+    all_json = json.loads(raw_all)
+    assert all_json["count"] == 2
+    assert len(all_json["reports"]) == 2
 
 
 def test_editable_settings_recalculate_and_exclude_male_breast(live_server):
@@ -374,11 +396,34 @@ def test_editable_settings_recalculate_and_exclude_male_breast(live_server):
     del_img = json.loads(raw_del)["image"]
     assert all(r["id"] != manual_id for r in del_img["regions"])
 
-    # Delete a detected region then reset_regions to restore everything
+    # Diagnostic report records deleted_by_user & below_threshold reasons accurately
     _request(
         f"{url}/api/images/{rec_id}/regions",
         method="POST",
         body=json.dumps({"action": "delete", "region_id": first_region_id}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    _, _, raw_diag = _request(f"{url}/api/images/{rec_id}/report")
+    diag_data = json.loads(raw_diag)
+    decisions = {c["id"]: c["decision"] for c in diag_data["diagnostics"]["candidates"]}
+    assert decisions[first_region_id] == "deleted_by_user"
+    assert any(dec == "below_threshold" for dec in decisions.values())
+
+    # Toggle save_json_sidecar off and verify save succeeds without sidecar
+    st_ns, _, raw_ns = _request(
+        f"{url}/api/settings",
+        method="POST",
+        body=json.dumps({"save_json_sidecar": False}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_ns == 200
+    assert json.loads(raw_ns)["settings"]["save_json_sidecar"] is False
+
+    # Reset back and restore regions
+    _request(
+        f"{url}/api/settings",
+        method="POST",
+        body=json.dumps({"reset": True}).encode("utf-8"),
         headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
     )
     st_rr, _, raw_rr = _request(

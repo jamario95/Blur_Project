@@ -1,5 +1,6 @@
 """End-to-end Playwright browser tests for Blur Studio UI."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -189,6 +190,17 @@ def test_e2e_upload_reload_modal_sensitivity_and_save(page, live_server, tmp_pat
         "() => document.getElementById('region-count').textContent.includes('3 of 3 regions blurred')"
     )
 
+    # Export per-photo diagnostic JSON from modal
+    with page.expect_download() as dl_info:
+        page.locator("#btn-modal-export-json").click()
+    dl = dl_info.value
+    assert dl.suggested_filename.endswith("_report.json")
+    rep_path = tmp_path / dl.suggested_filename
+    dl.save_as(rep_path)
+    rep_data = json.loads(rep_path.read_text(encoding="utf-8"))
+    assert "parameters" in rep_data and "assessment" in rep_data and "diagnostics" in rep_data
+    assert len(rep_data["diagnostics"]["candidates"]) == 3
+
     # Navigate next/prev with arrow keys
     page.keyboard.press("ArrowRight")
     assert "2 / 2" in page.locator("#modal-counter").inner_text()
@@ -209,10 +221,19 @@ def test_e2e_upload_reload_modal_sensitivity_and_save(page, live_server, tmp_pat
     toast.wait_for(state="visible", timeout=5000)
     assert toast.locator("button", has_text="Open folder").is_visible()
     assert (out_dir / "portrait_test_blurred.jpg").is_file()
+    assert (out_dir / "portrait_test_blurred.json").is_file()
 
-    # Close modal with Escape and test Save All
+    # Close modal with Escape, export all JSON, and test Save All
     page.keyboard.press("Escape")
     modal.wait_for(state="hidden")
+    with page.expect_download() as dl_all_info:
+        page.locator("#btn-export-all-json").click()
+    dl_all = dl_all_info.value
+    assert dl_all.suggested_filename == "blurstudio_reports.json"
+    all_path = tmp_path / "all_reports.json"
+    dl_all.save_as(all_path)
+    all_data = json.loads(all_path.read_text(encoding="utf-8"))
+    assert all_data["count"] == 2
     page.locator("#btn-save-all").click()
     page.locator(".toast", has_text="Saved 2 blurred photos").wait_for(state="visible", timeout=5000)
     assert len(list(out_dir.glob("*_blurred*.jpg"))) == 3

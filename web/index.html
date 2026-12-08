@@ -115,6 +115,7 @@
                             <span class="param-val" id="val-pixel-blocks">6</span>
                             <input type="range" id="set-pixel-blocks" min="3" max="16" step="1" value="6">
                         </div>
+                        <label class="check-item"><input type="checkbox" id="set-save-json-sidecar" checked> <span>Save diagnostic JSON report alongside JPEG</span></label>
                     </div>
                 </div>
             </section>
@@ -137,7 +138,10 @@
             <section class="gallery-section" id="gallery-section" hidden>
                 <div class="gallery-toolbar">
                     <div class="gallery-summary" id="gallery-summary">0 photos</div>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-add-more">Add more images</button>
+                    <div class="gallery-toolbar-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-export-all-json" title="Download full diagnostic JSON reports for all photos">Export all JSON</button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-add-more">Add more images</button>
+                    </div>
                 </div>
                 <div class="gallery-grid" id="gallery-grid"></div>
             </section>
@@ -206,6 +210,7 @@
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-regions" hidden title="Reset manual edits for this photo">Reset edits</button>
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-modal-prev" title="Previous (Left arrow)">←</button>
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-modal-next" title="Next (Right arrow)">→</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-modal-export-json" title="Download full diagnostic JSON report for this photo">Export JSON</button>
                     <button type="button" class="btn btn-primary btn-sm" id="btn-modal-save" title="Save this photo (S)">Save</button>
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-modal-close" title="Close (Esc)">✕</button>
                 </div>

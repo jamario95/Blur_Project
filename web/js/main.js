@@ -6,6 +6,7 @@ import { createReviewModal } from './modal.js';
 const fileInput = document.getElementById('file-input');
 const btnAddImages = document.getElementById('btn-add-images');
 const btnAddMore = document.getElementById('btn-add-more');
+const btnExportAllJson = document.getElementById('btn-export-all-json');
 const btnClearAll = document.getElementById('btn-clear-all');
 const dropZone = document.getElementById('drop-zone');
 const dragOverlay = document.getElementById('drag-overlay');
@@ -51,6 +52,7 @@ const setBlurExpand = document.getElementById('set-blur-expand');
 const valBlurExpand = document.getElementById('val-blur-expand');
 const setPixelBlocks = document.getElementById('set-pixel-blocks');
 const valPixelBlocks = document.getElementById('val-pixel-blocks');
+const setSaveJsonSidecar = document.getElementById('set-save-json-sidecar');
 
 let images = [];
 let dragCounter = 0;
@@ -157,6 +159,9 @@ function applySettingsToDom(cfg) {
     const blocks = Number(cfg.blur_pixel_blocks ?? 6);
     setPixelBlocks.value = String(blocks);
     valPixelBlocks.textContent = String(blocks);
+    if (setSaveJsonSidecar) {
+        setSaveJsonSidecar.checked = Boolean(cfg.save_json_sidecar ?? true);
+    }
 }
 
 function collectSettingsFromDom() {
@@ -176,6 +181,7 @@ function collectSettingsFromDom() {
         default_sensitivity: Number(setDefaultSensitivity.value),
         blur_expand_ratio: Number(setBlurExpand.value) / 100,
         blur_pixel_blocks: Number(setPixelBlocks.value),
+        save_json_sidecar: setSaveJsonSidecar ? setSaveJsonSidecar.checked : true,
     };
 }
 
@@ -539,6 +545,14 @@ const modal = createReviewModal({
         }
     },
     onSaveSingle: (imageId) => handleSave(imageId),
+    onExportReport: async (imageId) => {
+        try {
+            const fname = await api.downloadReport(imageId);
+            showToast(`Exported ${fname}`, { type: 'success' });
+        } catch (err) {
+            showToast(err.message, { type: 'error' });
+        }
+    },
 });
 
 // Settings panel listeners
@@ -599,6 +613,20 @@ setPixelBlocks.addEventListener('input', () => {
     valPixelBlocks.textContent = String(setPixelBlocks.value);
 });
 setPixelBlocks.addEventListener('change', () => commitSettings());
+if (setSaveJsonSidecar) {
+    setSaveJsonSidecar.addEventListener('change', () => commitSettings());
+}
+
+if (btnExportAllJson) {
+    btnExportAllJson.addEventListener('click', async () => {
+        try {
+            const fname = await api.downloadReport(null);
+            showToast(`Exported ${fname}`, { type: 'success' });
+        } catch (err) {
+            showToast(err.message, { type: 'error' });
+        }
+    });
+}
 
 // Gallery & upload listeners
 btnAddImages.addEventListener('click', () => fileInput.click());

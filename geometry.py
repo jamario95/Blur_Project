@@ -154,9 +154,10 @@ def is_limb_false_positive(det, person):
     return False
 
 
-def filter_active_detections(detections, persons, context_detections, threshold, settings=None):
-    """Filter raw candidates by threshold, enabled_classes, male-chest, and limb false-positive filters.
+def _evaluate_detections(detections, persons, context_detections, threshold, settings=None):
+    """Evaluate raw candidates against threshold, classes, male-chest, and limb filters.
 
+    Returns (kept_detections, diagnostics_per_candidate).
     `MALE_BREAST_EXPOSED` is never allowed through regardless of settings.
     """
     cfg = settings or {}
@@ -164,36 +165,88 @@ def filter_active_detections(detections, persons, context_detections, threshold,
     suppress_male = bool(cfg.get("suppress_male_chest", True))
     suppress_limb = bool(cfg.get("suppress_limb_fp", True))
 
-    active = [d for d in detections if d["score"] >= threshold and d["label"] in enabled]
-    if not active:
-        return active
+    decisions = {}
+    person_indices = {}
+    pass_stage1 = []
 
-    if not persons:
-        if suppress_male and context_detections:
-            has_male_ctx = any(
-                (c["label"] == "MALE_BREAST_EXPOSED" and c["score"] >= 0.25)
-                or (c["label"] == "FACE_MALE" and c["score"] >= 0.50)
-                for c in context_detections
-            )
-            has_female_face = any(c["label"] == "FACE_FEMALE" and c["score"] >= 0.40 for c in context_detections)
-            if has_male_ctx and not has_female_face:
-                return [d for d in active if not (d["label"] == "FEMALE_BREAST_EXPOSED" and d["score"] < 0.55)]
-        return active
+    for idx, d in enumerate(detections):
+        key = d.get("_cid") or f"idx_{idx}"
+        if d["label"] not in enabled:
+            decisions[key] = "class_disabled"
+        elif float(d["score"]) < float(threshold):
+            decisions[key] = "below_threshold"
+        else:
+            pass_stage1.append((key, d))
 
-    assigned_ctx, _ = assign_detections_to_persons(context_detections or [], persons)
-    assigned_act, orphans = assign_detections_to_persons(active, persons)
+    kept = []
+    if pass_stage1:
+        if not persons:
+            has_male_ctx = False
+            if suppress_male and context_detections:
+                male_hit = any(
+                    (c["label"] == "MALE_BREAST_EXPOSED" and c["score"] >= 0.25)
+                    or (c["label"] == "FACE_MALE" and c["score"] >= 0.50)
+                    for c in context_detections
+                )
+                female_face = any(c["label"] == "FACE_FEMALE" and c["score"] >= 0.40 for c in context_detections)
+                has_male_ctx = male_hit and not female_face
+            for key, d in pass_stage1:
+                if has_male_ctx and d["label"] == "FEMALE_BREAST_EXPOSED" and d["score"] < 0.55:
+                    decisions[key] = "suppressed_male_chest"
+                else:
+                    decisions[key] = "kept"
+                    kept.append(d)
+        else:
+            assigned_ctx, _ = assign_detections_to_persons(context_detections or [], persons)
+            assigned_act, orphans = assign_detections_to_persons([d for _, d in pass_stage1], persons)
+            orphan_ids = {id(d) for d in orphans}
+            for key, d in pass_stage1:
+                if id(d) in orphan_ids:
+                    decisions[key] = "kept"
+                    kept.append(d)
+            for i, person_dets in assigned_act.items():
+                person = persons[i]
+                is_male = suppress_male and _person_appears_male(assigned_ctx.get(i, []))
+                matched_ids = {id(d) for d in person_dets}
+                for key, d in pass_stage1:
+                    if id(d) not in matched_ids:
+                        continue
+                    person_indices[key] = i
+                    if is_male and d["label"] == "FEMALE_BREAST_EXPOSED" and d["score"] < 0.55:
+                        decisions[key] = "suppressed_male_chest"
+                    elif suppress_limb and is_limb_false_positive(d, person):
+                        decisions[key] = "suppressed_limb_fp"
+                    else:
+                        decisions[key] = "kept"
+                        kept.append(d)
 
-    kept = list(orphans)
-    for i, person_dets in assigned_act.items():
-        person = persons[i]
-        is_male = suppress_male and _person_appears_male(assigned_ctx.get(i, []))
-        for d in person_dets:
-            if is_male and d["label"] == "FEMALE_BREAST_EXPOSED" and d["score"] < 0.55:
-                continue
-            if suppress_limb and is_limb_false_positive(d, person):
-                continue
-            kept.append(d)
+    diagnostics = []
+    for idx, d in enumerate(detections):
+        key = d.get("_cid") or f"idx_{idx}"
+        diagnostics.append({
+            "id": key,
+            "label": d["label"],
+            "score": round(float(d["score"]), 4),
+            "box": [int(v) for v in d["box"]],
+            "person_index": person_indices.get(key),
+            "decision": decisions.get(key, "filtered"),
+        })
+    return kept, diagnostics
+
+
+def filter_active_detections(detections, persons, context_detections, threshold, settings=None):
+    """Filter raw candidates by threshold, enabled_classes, male-chest, and limb false-positive filters.
+
+    `MALE_BREAST_EXPOSED` is never allowed through regardless of settings.
+    """
+    kept, _ = _evaluate_detections(detections, persons, context_detections, threshold, settings=settings)
     return kept
+
+
+def diagnose_detections(detections, persons, context_detections, threshold, settings=None):
+    """Return per-candidate diagnostic decisions explaining why each box was kept or filtered."""
+    _, diagnostics = _evaluate_detections(detections, persons, context_detections, threshold, settings=settings)
+    return diagnostics
 
 
 def pelvis_ellipse(person, person_dets, threshold, img_shape):
