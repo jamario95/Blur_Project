@@ -315,6 +315,8 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
                 return self._get_static(path[len("/static/"):])
             if path == "/api/config":
                 return self._get_config()
+            if path == "/api/settings":
+                return self.send_json({"settings": self.server.session.get_settings()})
             if path == "/api/images":
                 return self.send_json({"images": self.server.session.list_images()})
             if path.startswith("/preview/"):
@@ -353,6 +355,8 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
             "allowed_extensions": sorted(IMAGE_EXTENSIONS),
             "max_upload_bytes": MAX_UPLOAD_FILE_BYTES,
             "output_dir": sess.output_dir,
+            "settings": sess.get_settings(),
+            "excluded_classes": ["MALE_BREAST_EXPOSED"],
         })
 
     def _get_preview(self, path):
@@ -384,6 +388,8 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/images":
                 return self._post_images()
+            if path == "/api/settings":
+                return self._post_settings()
             if path == "/api/sensitivity":
                 return self._post_sensitivity()
             m_sens = re.fullmatch(r"/api/images/([a-zA-Z0-9_-]+)/sensitivity", path)
@@ -495,6 +501,17 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             return self.send_json({"error": str(exc)}, status_code=400)
         return self.send_json({"image": updated})
+
+    def _post_settings(self):
+        payload = self._read_json_body()
+        try:
+            settings, images = self.server.session.update_settings(
+                payload,
+                reset=bool(payload.get("reset")),
+            )
+        except ValueError as exc:
+            return self.send_json({"error": str(exc)}, status_code=400)
+        return self.send_json({"success": True, "settings": settings, "images": images})
 
     def _delete_image(self, image_id):
         if self.server.session.remove_image(image_id):

@@ -8,8 +8,8 @@ import pytest
 
 from blur import apply_blur
 from config import POSE_MODEL_PATH
-from detector import NUDENET_CLASSES, NudeNetDetector, PoseDetector
-from geometry import chest_span_ellipse, pelvis_ellipse, plan_safety_regions
+from detector import NUDENET_CLASSES, TARGET_CLASS_SET, NudeNetDetector, PoseDetector
+from geometry import chest_span_ellipse, filter_active_detections, pelvis_ellipse, plan_safety_regions
 
 pytestmark = pytest.mark.unit
 
@@ -194,3 +194,37 @@ def test_real_pose_model_inference_on_synthetic_image():
     assert pose.available is True
     res = pose.detect(np.full((640, 640, 3), 128, dtype=np.uint8))
     assert isinstance(res, list)
+
+
+def test_male_breast_never_in_target_classes_and_suppresses_false_female_breast():
+    assert "MALE_BREAST_EXPOSED" not in TARGET_CLASS_SET
+
+    # Anchor where MALE_BREAST_EXPOSED dominates FEMALE_BREAST_EXPOSED must not emit FEMALE_BREAST_EXPOSED
+    class MaleChestStub:
+        def setInput(self, blob):
+            pass
+
+        def forward(self):
+            pred = np.zeros((2100, 4 + len(NUDENET_CLASSES)), dtype=np.float32)
+            pred[0, :4] = (160.0, 140.0, 60.0, 60.0)
+            pred[0, 4 + NUDENET_CLASSES.index("MALE_BREAST_EXPOSED")] = 0.72
+            pred[0, 4 + NUDENET_CLASSES.index("FEMALE_BREAST_EXPOSED")] = 0.24
+            return pred.T[None]
+
+    det = NudeNetDetector(model_path=Path("/nonexistent.onnx"), tta_flip=False)
+    det._net = MaleChestStub()
+    det.error = None
+
+    targets, contexts = det.detect_with_context(np.zeros((320, 320, 3), dtype=np.uint8), floor_confidence=0.05)
+    assert targets == []
+    assert any(c["label"] == "MALE_BREAST_EXPOSED" for c in contexts)
+
+    # Even if FEMALE_BREAST_EXPOSED survives at 0.30, male person context (FACE_MALE) suppresses it
+    person = _make_person((100, 50, 300, 500), shoulders=[(150, 140), (250, 140)], hips=[(160, 320), (240, 320)])
+    fb = {"box": [155, 165, 195, 205], "score": 0.30, "label": "FEMALE_BREAST_EXPOSED"}
+    ctx = [{"box": [175, 70, 225, 120], "score": 0.65, "label": "FACE_MALE"}]
+    kept = filter_active_detections([fb], [person], ctx, 0.20, settings={"suppress_male_chest": True})
+    assert kept == []
+    # Also even if someone passes MALE_BREAST_EXPOSED into enabled_classes, it is strictly rejected
+    mb = {"box": [155, 165, 195, 205], "score": 0.95, "label": "MALE_BREAST_EXPOSED"}
+    assert filter_active_detections([mb], [person], [], 0.05, settings={"enabled_classes": ["MALE_BREAST_EXPOSED"]}) == []

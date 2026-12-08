@@ -1,4 +1,4 @@
-// Blur Studio — Main UI controller
+// Blur Studio — Main UI controller (on-page settings + per-image gallery sliders)
 
 import * as api from './api.js';
 import { createReviewModal } from './modal.js';
@@ -22,8 +22,30 @@ const modelStatusPill = document.getElementById('model-status-pill');
 const modelStatusText = document.getElementById('model-status-text');
 const toastContainer = document.getElementById('toast-container');
 
+// Settings controls
+const settingsBody = document.getElementById('settings-body');
+const btnToggleSettings = document.getElementById('btn-toggle-settings');
+const btnResetSettings = document.getElementById('btn-reset-settings');
+const settingsClasses = document.getElementById('settings-classes');
+const setPelvisSafety = document.getElementById('set-pelvis-safety');
+const setChestSpan = document.getElementById('set-chest-span');
+const setSuppressMale = document.getElementById('set-suppress-male');
+const setGenitalCutoff = document.getElementById('set-genital-cutoff');
+const valGenitalCutoff = document.getElementById('val-genital-cutoff');
+const setDefaultSensitivity = document.getElementById('set-default-sensitivity');
+const valDefaultSensitivity = document.getElementById('val-default-sensitivity');
+const setBlurExpand = document.getElementById('set-blur-expand');
+const valBlurExpand = document.getElementById('val-blur-expand');
+const setPixelBlocks = document.getElementById('set-pixel-blocks');
+const valPixelBlocks = document.getElementById('val-pixel-blocks');
+
 let images = [];
 let dragCounter = 0;
+
+function sensitivityToThreshold(pct) {
+    const clamped = Math.max(0, Math.min(100, Number(pct)));
+    return 0.60 - (clamped / 100) * (0.60 - 0.05);
+}
 
 function showToast(message, { type = 'info', folderPath = null, duration = 4500 } = {}) {
     const toast = document.createElement('div');
@@ -67,6 +89,65 @@ function renderSummary() {
     if (noDet > 0) parts.push(`${noDet} no detections`);
     if (check > 0) parts.push(`${check} need check`);
     gallerySummary.textContent = parts.join(' · ');
+}
+
+function applySettingsToDom(cfg) {
+    if (!cfg) return;
+    const enabledSet = new Set(cfg.enabled_classes || []);
+    for (const cb of settingsClasses.querySelectorAll('input[type="checkbox"]')) {
+        cb.checked = enabledSet.has(cb.value);
+    }
+    setPelvisSafety.checked = Boolean(cfg.pelvis_safety_net);
+    setChestSpan.checked = Boolean(cfg.chest_span);
+    setSuppressMale.checked = Boolean(cfg.suppress_male_chest);
+
+    const cutoff = Number(cfg.genital_ok_score ?? 0.35);
+    setGenitalCutoff.value = cutoff.toFixed(2);
+    valGenitalCutoff.textContent = cutoff.toFixed(2);
+
+    const defSens = Number(cfg.default_sensitivity ?? 73);
+    const defThr = Number(cfg.default_threshold ?? 0.20);
+    setDefaultSensitivity.value = String(defSens);
+    valDefaultSensitivity.textContent = `${defSens}% (${defThr.toFixed(2)})`;
+
+    const expPct = Math.round(Number(cfg.blur_expand_ratio ?? 0.30) * 100);
+    setBlurExpand.value = String(expPct);
+    valBlurExpand.textContent = `${expPct}%`;
+
+    const blocks = Number(cfg.blur_pixel_blocks ?? 6);
+    setPixelBlocks.value = String(blocks);
+    valPixelBlocks.textContent = String(blocks);
+}
+
+function collectSettingsFromDom() {
+    const enabledClasses = [];
+    for (const cb of settingsClasses.querySelectorAll('input[type="checkbox"]')) {
+        if (cb.checked) enabledClasses.push(cb.value);
+    }
+    return {
+        enabled_classes: enabledClasses,
+        pelvis_safety_net: setPelvisSafety.checked,
+        chest_span: setChestSpan.checked,
+        suppress_male_chest: setSuppressMale.checked,
+        genital_ok_score: Number(setGenitalCutoff.value),
+        default_sensitivity: Number(setDefaultSensitivity.value),
+        blur_expand_ratio: Number(setBlurExpand.value) / 100,
+        blur_pixel_blocks: Number(setPixelBlocks.value),
+    };
+}
+
+async function commitSettings(patch = null) {
+    try {
+        const res = await api.updateSettings(patch || collectSettingsFromDom());
+        applySettingsToDom(res.settings);
+        if (Array.isArray(res.images)) {
+            images = res.images;
+            renderGallery();
+            modal.refresh();
+        }
+    } catch (err) {
+        showToast(err.message, { type: 'error' });
+    }
 }
 
 function createCard(rec) {
@@ -130,10 +211,58 @@ function createCard(rec) {
     meta.className = 'card-meta';
     const dims = document.createElement('span');
     dims.textContent = `${rec.width}×${rec.height}`;
-    const sens = document.createElement('span');
+    const sensInfo = document.createElement('span');
     const safetyTxt = rec.safety_count > 0 ? ` +${rec.safety_count} safety` : '';
-    sens.textContent = `${rec.blurred_count}/${rec.total_candidates}${safetyTxt} (${rec.sensitivity}%)`;
-    meta.append(dims, sens);
+    sensInfo.textContent = `${rec.blurred_count}/${rec.total_candidates}${safetyTxt}`;
+    meta.append(dims, sensInfo);
+
+    // Per-photo sensitivity slider directly on the gallery card
+    const sliderRow = document.createElement('div');
+    sliderRow.className = 'card-slider-row';
+
+    const sliderLabel = document.createElement('div');
+    sliderLabel.className = 'card-slider-label';
+    const labelText = document.createElement('span');
+    labelText.textContent = 'Sensitivity';
+    const valSpan = document.createElement('span');
+    valSpan.className = 'card-sens-val';
+    valSpan.textContent = `${rec.sensitivity}% (${Number(rec.threshold).toFixed(2)})`;
+    sliderLabel.append(labelText, valSpan);
+
+    const cardSlider = document.createElement('input');
+    cardSlider.type = 'range';
+    cardSlider.className = 'card-sensitivity-slider';
+    cardSlider.min = '0';
+    cardSlider.max = '100';
+    cardSlider.step = '1';
+    cardSlider.value = String(rec.sensitivity);
+    cardSlider.setAttribute('aria-label', `Sensitivity for ${rec.filename}`);
+
+    cardSlider.addEventListener('input', () => {
+        const pct = Number(cardSlider.value);
+        valSpan.textContent = `${pct}% (${sensitivityToThreshold(pct).toFixed(2)})`;
+    });
+    cardSlider.addEventListener('change', async () => {
+        const pct = Number(cardSlider.value);
+        valSpan.textContent = 'Updating...';
+        try {
+            const res = await api.updateSensitivity(rec.id, pct);
+            const updated = res.image;
+            const idx = images.findIndex((item) => item.id === rec.id);
+            if (idx !== -1) {
+                images[idx] = updated;
+                const freshCard = createCard(updated);
+                card.replaceWith(freshCard);
+                renderSummary();
+                modal.refresh();
+            }
+        } catch (err) {
+            showToast(err.message, { type: 'error' });
+            valSpan.textContent = `${rec.sensitivity}% (${Number(rec.threshold).toFixed(2)})`;
+        }
+    });
+
+    sliderRow.append(sliderLabel, cardSlider);
 
     const actions = document.createElement('div');
     actions.className = 'card-actions';
@@ -151,7 +280,7 @@ function createCard(rec) {
     removeBtn.addEventListener('click', () => handleRemove(rec.id));
 
     actions.append(saveBtn, removeBtn);
-    body.append(title, meta, actions);
+    body.append(title, meta, sliderRow, actions);
     card.append(thumbWrap, body);
     return card;
 }
@@ -262,6 +391,45 @@ const modal = createReviewModal({
     onSaveSingle: (imageId) => handleSave(imageId),
 });
 
+// Settings panel listeners
+btnToggleSettings.addEventListener('click', () => {
+    const nextHidden = !settingsBody.hidden;
+    settingsBody.hidden = nextHidden;
+    btnToggleSettings.textContent = nextHidden ? 'Show' : 'Hide';
+    btnToggleSettings.setAttribute('aria-expanded', String(!nextHidden));
+});
+
+btnResetSettings.addEventListener('click', () => commitSettings({ reset: true }));
+
+for (const cb of settingsClasses.querySelectorAll('input[type="checkbox"]')) {
+    cb.addEventListener('change', () => commitSettings());
+}
+setPelvisSafety.addEventListener('change', () => commitSettings());
+setChestSpan.addEventListener('change', () => commitSettings());
+setSuppressMale.addEventListener('change', () => commitSettings());
+
+setGenitalCutoff.addEventListener('input', () => {
+    valGenitalCutoff.textContent = Number(setGenitalCutoff.value).toFixed(2);
+});
+setGenitalCutoff.addEventListener('change', () => commitSettings());
+
+setDefaultSensitivity.addEventListener('input', () => {
+    const pct = Number(setDefaultSensitivity.value);
+    valDefaultSensitivity.textContent = `${pct}% (${sensitivityToThreshold(pct).toFixed(2)})`;
+});
+setDefaultSensitivity.addEventListener('change', () => commitSettings());
+
+setBlurExpand.addEventListener('input', () => {
+    valBlurExpand.textContent = `${setBlurExpand.value}%`;
+});
+setBlurExpand.addEventListener('change', () => commitSettings());
+
+setPixelBlocks.addEventListener('input', () => {
+    valPixelBlocks.textContent = String(setPixelBlocks.value);
+});
+setPixelBlocks.addEventListener('change', () => commitSettings());
+
+// Gallery & upload listeners
 btnAddImages.addEventListener('click', () => fileInput.click());
 btnAddMore.addEventListener('click', () => fileInput.click());
 dropZone.addEventListener('click', () => fileInput.click());
@@ -350,6 +518,7 @@ async function init() {
         } else {
             modelStatusText.textContent = 'Offline · NudeNet 320n (no pose)';
         }
+        applySettingsToDom(cfg.settings);
         if (cfg.output_dir) {
             outputDirInput.value = cfg.output_dir;
         }

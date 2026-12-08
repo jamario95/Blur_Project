@@ -57,6 +57,7 @@ def test_security_token_host_traversal_and_csp(live_server):
         ("/api/save", b'{"output_dir": "/tmp"}'),
         ("/api/sensitivity", b'{"image_id": "x", "sensitivity": 50}'),
         ("/api/output-dir", b'{"output_dir": "/tmp"}'),
+        ("/api/settings", b'{"pelvis_safety_net": false}'),
         ("/api/images", b"{}"),
     ):
         st, _, _ = _request(
@@ -248,3 +249,55 @@ def test_full_pipeline_process_preview_sensitivity_and_save(live_server, tmp_pat
     with Image.open(saved2["output_path"]) as im:
         assert im.size == (800, 600)
         assert len(im.getexif()) == 0
+
+
+def test_editable_settings_recalculate_and_exclude_male_breast(live_server):
+    url = live_server["url"]
+    token = live_server["token"]
+
+    _request(f"{url}/api/clear", method="POST", body=b"{}",
+             headers={"Content-Type": "application/json", "X-BlurStudio-Token": token})
+
+    jpg_bytes = make_synthetic_image_bytes(640, 480, ".jpg", seed=33)
+    ct, body = _multipart_body([("files", "settings_test.jpg", jpg_bytes)])
+    st, _, raw = _request(f"{url}/api/images", method="POST", body=body,
+                           headers={"Content-Type": ct, "X-BlurStudio-Token": token})
+    assert st == 200
+    rec = json.loads(raw)["images"][0]
+    assert rec["safety_count"] == 2
+
+    # Try enabling MALE_BREAST_EXPOSED and turning off chest_span + pelvis_safety_net
+    st_set, _, raw_set = _request(
+        f"{url}/api/settings",
+        method="POST",
+        body=json.dumps({
+            "enabled_classes": ["BUTTOCKS_EXPOSED", "FEMALE_BREAST_EXPOSED", "MALE_BREAST_EXPOSED"],
+            "pelvis_safety_net": False,
+            "chest_span": False,
+            "blur_expand_ratio": 0.45,
+            "blur_pixel_blocks": 8,
+            "default_sensitivity": 80,
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_set == 200
+    data_set = json.loads(raw_set)
+    assert "MALE_BREAST_EXPOSED" not in data_set["settings"]["enabled_classes"]
+    assert data_set["settings"]["pelvis_safety_net"] is False
+    assert data_set["settings"]["chest_span"] is False
+    assert data_set["settings"]["blur_expand_ratio"] == 0.45
+    assert data_set["settings"]["blur_pixel_blocks"] == 8
+    # Existing photo keeps its own per-photo sensitivity (73%), while safety_count recalculated to 0
+    updated_rec = data_set["images"][0]
+    assert updated_rec["sensitivity"] == rec["sensitivity"]
+    assert updated_rec["safety_count"] == 0
+
+    # Reset defaults
+    st_rst, _, raw_rst = _request(
+        f"{url}/api/settings",
+        method="POST",
+        body=json.dumps({"reset": True}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_rst == 200
+    assert json.loads(raw_rst)["images"][0]["safety_count"] == 2

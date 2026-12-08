@@ -34,6 +34,10 @@ export function getConfig() {
     return requestJson('/api/config');
 }
 
+export function updateSettings(settings) {
+    return postJson('/api/settings', settings);
+}
+
 export function getImages() {
     return requestJson('/api/images');
 }

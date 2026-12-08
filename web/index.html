@@ -50,6 +50,65 @@
         </div>
 
         <main class="workspace" id="workspace">
+            <section class="settings-panel" id="settings-panel" aria-label="Detection and blur parameters">
+                <div class="settings-header">
+                    <div class="settings-title-group">
+                        <h2>Parameters</h2>
+                        <span class="settings-subtitle">Changes apply live · Male chest is always excluded</span>
+                    </div>
+                    <div class="settings-header-actions">
+                        <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-settings">Reset defaults</button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-settings" aria-expanded="true">Hide</button>
+                    </div>
+                </div>
+                <div class="settings-grid" id="settings-body">
+                    <div class="settings-group">
+                        <div class="settings-group-title">
+                            <span>Target classes</span>
+                            <span class="badge-excluded">Male chest: Excluded</span>
+                        </div>
+                        <div class="class-checkboxes" id="settings-classes">
+                            <label class="check-item"><input type="checkbox" value="BUTTOCKS_EXPOSED" checked> <span>Buttocks</span></label>
+                            <label class="check-item"><input type="checkbox" value="FEMALE_BREAST_EXPOSED" checked> <span>Female breast</span></label>
+                            <label class="check-item"><input type="checkbox" value="FEMALE_GENITALIA_EXPOSED" checked> <span>Female genitalia</span></label>
+                            <label class="check-item"><input type="checkbox" value="MALE_GENITALIA_EXPOSED" checked> <span>Male genitalia</span></label>
+                            <label class="check-item"><input type="checkbox" value="ANUS_EXPOSED" checked> <span>Anus</span></label>
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-group-title">Safety net &amp; pose rules</div>
+                        <label class="check-item"><input type="checkbox" id="set-pelvis-safety" checked> <span>Pelvis safety net (profile / buttocks → genitals)</span></label>
+                        <label class="check-item"><input type="checkbox" id="set-chest-span" checked> <span>Expand breast detection to both breasts</span></label>
+                        <label class="check-item"><input type="checkbox" id="set-suppress-male" checked> <span>Suppress false female-chest hits on men</span></label>
+                        <div class="param-row">
+                            <label for="set-genital-cutoff">Genital safety cutoff</label>
+                            <span class="param-val" id="val-genital-cutoff">0.35</span>
+                            <input type="range" id="set-genital-cutoff" min="0.10" max="0.60" step="0.05" value="0.35">
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-group-title">Blur &amp; new-photo default</div>
+                        <div class="param-row">
+                            <label for="set-default-sensitivity">Default sensitivity (new photos)</label>
+                            <span class="param-val" id="val-default-sensitivity">73% (0.20)</span>
+                            <input type="range" id="set-default-sensitivity" min="0" max="100" step="1" value="73">
+                        </div>
+                        <div class="param-row">
+                            <label for="set-blur-expand">Box blur expansion</label>
+                            <span class="param-val" id="val-blur-expand">30%</span>
+                            <input type="range" id="set-blur-expand" min="10" max="60" step="5" value="30">
+                        </div>
+                        <div class="param-row">
+                            <label for="set-pixel-blocks">Pixelation blocks</label>
+                            <span class="param-val" id="val-pixel-blocks">6</span>
+                            <input type="range" id="set-pixel-blocks" min="3" max="16" step="1" value="6">
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             <section class="drop-zone" id="drop-zone" tabindex="0" aria-label="Drop images here or click Add images">
                 <div class="drop-zone-inner">
                     <div class="drop-icon" aria-hidden="true">

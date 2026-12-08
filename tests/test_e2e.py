@@ -18,8 +18,10 @@ def test_e2e_upload_reload_modal_sensitivity_and_save(page, live_server, tmp_pat
     url = live_server["url"]
     page.goto(url)
 
-    # Persistent warning banner is visible
+    # Persistent warning banner and on-page parameters panel are visible
     assert page.locator("#review-warning-banner").is_visible()
+    assert page.locator("#settings-panel").is_visible()
+    assert "Male chest: Excluded" in page.locator("#settings-panel").inner_text()
 
     # Create synthetic images including an XSS-crafted filename
     img_a = tmp_path / "portrait_test.jpg"
@@ -35,6 +37,35 @@ def test_e2e_upload_reload_modal_sensitivity_and_save(page, live_server, tmp_pat
     assert page.locator(".image-card").count() == 2
     assert not page.locator("#drop-zone").is_visible()
     assert page.evaluate("window.__xss") is None
+
+    # Per-card sensitivity slider affects ONLY card 1, leaving card 2 untouched
+    card0_slider = page.locator(".image-card").nth(0).locator(".card-sensitivity-slider")
+    card1_slider = page.locator(".image-card").nth(1).locator(".card-sensitivity-slider")
+    initial_card1_val = card1_slider.input_value()
+    card0_slider.fill("0")
+    card0_slider.dispatch_event("change")
+    page.wait_for_function(
+        "() => document.querySelectorAll('.image-card')[0].querySelector('.badge-danger') !== null"
+    )
+    assert card1_slider.input_value() == initial_card1_val
+    assert page.locator(".image-card").nth(1).locator(".badge-ok").is_visible()
+
+    # Restore card 0 back to default 73% before modal check
+    card0_slider.fill("73")
+    card0_slider.dispatch_event("change")
+    page.wait_for_function(
+        "() => document.querySelectorAll('.image-card')[0].querySelector('.badge-ok') !== null"
+    )
+
+    # Toggle a setting directly on the page (uncheck pelvis safety net -> safety count updates)
+    page.uncheck("#set-pelvis-safety")
+    page.wait_for_function(
+        "() => document.querySelectorAll('.image-card')[0].textContent.includes('+1 safety')"
+    )
+    page.check("#set-pelvis-safety")
+    page.wait_for_function(
+        "() => document.querySelectorAll('.image-card')[0].textContent.includes('+2 safety')"
+    )
 
     # Reload page: gallery restores from /api/images
     page.reload()

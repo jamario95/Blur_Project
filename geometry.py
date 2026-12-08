@@ -1,4 +1,4 @@
-"""Blur Studio — pose-guided pelvis safety net and both-breasts chest expansion."""
+"""Blur Studio — pose-guided pelvis safety net, both-breasts span, and male-chest filtering."""
 
 import math
 
@@ -19,6 +19,7 @@ from config import (
     GENITAL_CLASSES,
     GENITAL_OK_SCORE,
     POSE_KP_CONF,
+    TARGET_CLASSES,
     TRIGGER_CLASSES,
 )
 
@@ -31,6 +32,7 @@ KP_RHIP = 12
 KP_LKNEE = 13
 KP_RKNEE = 14
 
+ALLOWED_BLUR_CLASSES = set(TARGET_CLASSES) - {"MALE_BREAST_EXPOSED"}
 TRIGGER_CLASS_SET = set(TRIGGER_CLASSES)
 GENITAL_CLASS_SET = set(GENITAL_CLASSES)
 
@@ -87,6 +89,60 @@ def _clip_box_for_person(person_box, scale, img_w, img_h):
         int(min(img_w, math.ceil(bx1 + m))),
         int(min(img_h, math.ceil(by1 + m))),
     ]
+
+
+def _person_appears_male(person_ctx):
+    """True when person context strongly indicates a male chest/subject without female face."""
+    if not person_ctx:
+        return False
+    max_male_breast = max((c["score"] for c in person_ctx if c["label"] == "MALE_BREAST_EXPOSED"), default=0.0)
+    max_male_face = max((c["score"] for c in person_ctx if c["label"] == "FACE_MALE"), default=0.0)
+    max_female_face = max((c["score"] for c in person_ctx if c["label"] == "FACE_FEMALE"), default=0.0)
+    if max_male_breast >= 0.25:
+        return True
+    if max_male_face >= 0.45 and max_female_face < max_male_face:
+        return True
+    return False
+
+
+def filter_active_detections(detections, persons, context_detections, threshold, settings=None):
+    """Filter raw candidates by threshold, enabled_classes, and male-chest suppression.
+
+    `MALE_BREAST_EXPOSED` is never allowed through regardless of settings.
+    """
+    cfg = settings or {}
+    enabled = set(cfg.get("enabled_classes") or ALLOWED_BLUR_CLASSES) & ALLOWED_BLUR_CLASSES
+    suppress_male = bool(cfg.get("suppress_male_chest", True))
+
+    active = [d for d in detections if d["score"] >= threshold and d["label"] in enabled]
+    if not active or not suppress_male or not context_detections:
+        return active
+
+    # Suppress image-wide or per-person false FEMALE_BREAST_EXPOSED on male subjects
+    if not persons:
+        has_male_ctx = any(
+            (c["label"] == "MALE_BREAST_EXPOSED" and c["score"] >= 0.25)
+            or (c["label"] == "FACE_MALE" and c["score"] >= 0.50)
+            for c in context_detections
+        )
+        has_female_face = any(c["label"] == "FACE_FEMALE" and c["score"] >= 0.40 for c in context_detections)
+        if has_male_ctx and not has_female_face:
+            return [d for d in active if not (d["label"] == "FEMALE_BREAST_EXPOSED" and d["score"] < 0.55)]
+        return active
+
+    assigned_ctx, _ = assign_detections_to_persons(context_detections, persons)
+    assigned_act, orphans = assign_detections_to_persons(active, persons)
+
+    kept = list(orphans)
+    for i, person_dets in assigned_act.items():
+        if _person_appears_male(assigned_ctx.get(i, [])):
+            for d in person_dets:
+                if d["label"] == "FEMALE_BREAST_EXPOSED" and d["score"] < 0.55:
+                    continue
+                kept.append(d)
+        else:
+            kept.extend(person_dets)
+    return kept
 
 
 def pelvis_ellipse(person, person_dets, threshold, img_shape):
@@ -169,7 +225,6 @@ def pelvis_ellipse(person, person_dets, threshold, img_shape):
     if sign_dir == 0.0:
         center = hc + down
         if "facing_ambiguous" in flags:
-            # Ambiguous profile: extend symmetrically along both front/back directions
             semi_perp = max(ELLIPSE_SYM_RADIUS, ELLIPSE_SEMI_PERP + 0.03) * scale_est
             semi_torso = ELLIPSE_SYM_RADIUS * scale_est
         else:
@@ -180,7 +235,6 @@ def pelvis_ellipse(person, person_dets, threshold, img_shape):
         semi_perp = ELLIPSE_SEMI_PERP * scale_est
         semi_torso = ELLIPSE_SEMI_TORSO * scale_est
 
-        # When buttocks are detected in profile, guarantee full-length coverage from buttocks forward past pelvis
         if butts:
             b = max(butts, key=lambda d: d["score"])
             back_reach = abs(float(np.dot(center - _det_center(b), axis_perp)))
@@ -233,7 +287,6 @@ def chest_span_ellipse(person, breast_det, img_shape):
     if lsh is not None and rsh is not None:
         sh_vec = rsh - lsh
         sh_w = float(np.linalg.norm(sh_vec))
-        # Pure side profile: shoulders overlap, both breasts sit on the same line of sight
         if sh_w < CHEST_MIN_SHOULDER_FRAC * scale:
             return None
 
@@ -271,7 +324,6 @@ def chest_span_ellipse(person, breast_det, img_shape):
             "clip_box": _clip_box_for_person(person["box"], scale, img_w, img_h),
         }
 
-    # Fallback when person box exists without both shoulder keypoints
     if bw < 0.45 * p_w:
         p_cx = (bx0 + bx1) * 0.5
         half_span = min(0.42 * p_w, max(abs(bc[0] - p_cx) + 0.55 * bw, 0.25 * p_w))
@@ -289,46 +341,51 @@ def chest_span_ellipse(person, breast_det, img_shape):
     return None
 
 
-def plan_safety_regions(detections, persons, img_shape, threshold):
+def plan_safety_regions(detections, persons, img_shape, threshold, settings=None, context_detections=None):
     """Plan pelvis safety-net ellipses and both-breasts chest spans from active detections + persons.
 
     Returns (extra_regions, qc_flags).
     """
-    active = [d for d in detections if d["score"] >= threshold]
+    cfg = settings or {}
+    pelvis_enabled = bool(cfg.get("pelvis_safety_net", True))
+    chest_enabled = bool(cfg.get("chest_span", True))
+    genital_ok_score = float(cfg.get("genital_ok_score", GENITAL_OK_SCORE))
+
+    active = filter_active_detections(detections, persons, context_detections, threshold, settings=cfg)
     if not active:
         return [], []
 
     assigned, orphans = assign_detections_to_persons(active, persons or [])
     extra_regions = []
     qc_flags = []
-    genital_ok_thr = max(float(threshold), GENITAL_OK_SCORE)
+    genital_ok_thr = max(float(threshold), genital_ok_score)
 
     for i, person in enumerate(persons or []):
         mine = assigned.get(i, [])
         if not mine:
             continue
 
-        # 1. Pelvis safety-net ellipse when trigger exists without strong genital detection
-        has_trigger = any(d["label"] in TRIGGER_CLASS_SET for d in mine)
-        has_strong_genitals = any(
-            d["label"] in GENITAL_CLASS_SET and d["score"] >= genital_ok_thr for d in mine
-        )
-        if has_trigger and not has_strong_genitals:
-            ell = pelvis_ellipse(person, mine, threshold, img_shape)
-            extra_regions.append(ell)
-            if "pelvis_safety_net" not in qc_flags:
-                qc_flags.append("pelvis_safety_net")
-            if "facing_ambiguous" in ell["flags"] and "facing_ambiguous" not in qc_flags:
-                qc_flags.append("facing_ambiguous")
+        if pelvis_enabled:
+            has_trigger = any(d["label"] in TRIGGER_CLASS_SET for d in mine)
+            has_strong_genitals = any(
+                d["label"] in GENITAL_CLASS_SET and d["score"] >= genital_ok_thr for d in mine
+            )
+            if has_trigger and not has_strong_genitals:
+                ell = pelvis_ellipse(person, mine, threshold, img_shape)
+                extra_regions.append(ell)
+                if "pelvis_safety_net" not in qc_flags:
+                    qc_flags.append("pelvis_safety_net")
+                if "facing_ambiguous" in ell["flags"] and "facing_ambiguous" not in qc_flags:
+                    qc_flags.append("facing_ambiguous")
 
-        # 2. Both-breasts chest span whenever FEMALE_BREAST_EXPOSED is detected on this person
-        for det in mine:
-            if det["label"] == "FEMALE_BREAST_EXPOSED":
-                span = chest_span_ellipse(person, det, img_shape)
-                if span is not None:
-                    extra_regions.append(span)
-                    if "chest_span" not in qc_flags:
-                        qc_flags.append("chest_span")
+        if chest_enabled:
+            for det in mine:
+                if det["label"] == "FEMALE_BREAST_EXPOSED":
+                    span = chest_span_ellipse(person, det, img_shape)
+                    if span is not None:
+                        extra_regions.append(span)
+                        if "chest_span" not in qc_flags:
+                            qc_flags.append("chest_span")
 
     if orphans and "exposed_without_person" not in qc_flags:
         qc_flags.append("exposed_without_person")

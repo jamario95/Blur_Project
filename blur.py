@@ -43,10 +43,10 @@ def expand_box(box, width, height, ratio=BLUR_EXPAND_RATIO, min_px=BLUR_MIN_EXPA
     )
 
 
-def _pixelate_and_blur(patch):
-    """Reduce patch to ~6 blocks and apply strong Gaussian blur to destroy all detail."""
+def _pixelate_and_blur(patch, pixel_blocks=BLUR_PIXEL_BLOCKS):
+    """Reduce patch to ~`pixel_blocks` blocks and apply strong Gaussian blur to destroy all detail."""
     ph, pw = patch.shape[:2]
-    blocks = max(2, int(BLUR_PIXEL_BLOCKS))
+    blocks = max(2, int(pixel_blocks))
     small_w = max(2, min(pw, blocks))
     small_h = max(2, min(ph, blocks))
     small = cv2.resize(patch, (small_w, small_h), interpolation=cv2.INTER_AREA)
@@ -57,7 +57,7 @@ def _pixelate_and_blur(patch):
     return cv2.GaussianBlur(pixelated, (0, 0), sigmaX=sigma_x, sigmaY=sigma_y)
 
 
-def _blend_ellipse_region(out, src_img, cx, cy, rx, ry, angle_deg, clip_box=None):
+def _blend_ellipse_region(out, src_img, cx, cy, rx, ry, angle_deg, clip_box=None, pixel_blocks=BLUR_PIXEL_BLOCKS):
     """Pixelate+blur an oriented ellipse from `src_img` and composite onto `out`."""
     h, w = out.shape[:2]
     rx = max(2.0, float(rx))
@@ -93,7 +93,7 @@ def _blend_ellipse_region(out, src_img, cx, cy, rx, ry, angle_deg, clip_box=None
     if src_patch.size == 0:
         return
 
-    blurred_patch = _pixelate_and_blur(src_patch)
+    blurred_patch = _pixelate_and_blur(src_patch, pixel_blocks=pixel_blocks)
 
     ph, pw = src_patch.shape[:2]
     lx = cx - ex1
@@ -135,12 +135,18 @@ def _blend_ellipse_region(out, src_img, cx, cy, rx, ry, angle_deg, clip_box=None
     out[ey1:ey2, ex1:ex2] = np.clip(composited + 0.5, 0, 255).astype(np.uint8)
 
 
-def apply_blur(img_bgr, detections, extra_regions=None):
+def apply_blur(
+    img_bgr,
+    detections,
+    extra_regions=None,
+    expand_ratio=BLUR_EXPAND_RATIO,
+    pixel_blocks=BLUR_PIXEL_BLOCKS,
+):
     """Return a copy of `img_bgr` with each detection and safety region permanently blurred.
 
     - If both `detections` and `extra_regions` are empty, returns an identical copy.
-    - Box detections expand by 30% (min 12 px), pixelate to ~6 blocks, apply strong Gaussian,
-      and composite via a feathered ellipse covering the original box.
+    - Box detections expand by `expand_ratio` (default 30%, min 12 px), pixelate to `pixel_blocks`
+      blocks, apply strong Gaussian, and composite via a feathered ellipse covering the box.
     - Extra regions (pelvis safety ellipses, both-breasts chest spans) render as oriented
       feathered ellipses clipped to the person bounds.
     """
@@ -149,6 +155,7 @@ def apply_blur(img_bgr, detections, extra_regions=None):
         return out
 
     h, w = out.shape[:2]
+    ratio = max(0.05, float(expand_ratio))
     for det in detections or ():
         raw_box = det["box"] if isinstance(det, dict) else det
         orig = clamp_box(raw_box, w, h)
@@ -158,11 +165,11 @@ def apply_blur(img_bgr, detections, extra_regions=None):
         bw = x2 - x1
         bh = y2 - y1
 
-        rx = max(bw * 0.5 + 8.0, BLUR_ELLIPSE_SCALE * (bw * (1.0 + BLUR_EXPAND_RATIO) * 0.5))
-        ry = max(bh * 0.5 + 8.0, BLUR_ELLIPSE_SCALE * (bh * (1.0 + BLUR_EXPAND_RATIO) * 0.5))
+        rx = max(bw * 0.5 + 8.0, BLUR_ELLIPSE_SCALE * (bw * (1.0 + ratio) * 0.5))
+        ry = max(bh * 0.5 + 8.0, BLUR_ELLIPSE_SCALE * (bh * (1.0 + ratio) * 0.5))
         cx = (x1 + x2) * 0.5
         cy = (y1 + y2) * 0.5
-        _blend_ellipse_region(out, img_bgr, cx, cy, rx, ry, 0.0, clip_box=None)
+        _blend_ellipse_region(out, img_bgr, cx, cy, rx, ry, 0.0, clip_box=None, pixel_blocks=pixel_blocks)
 
     for reg in extra_regions or ():
         cx, cy = reg["center"]
@@ -175,6 +182,7 @@ def apply_blur(img_bgr, detections, extra_regions=None):
             float(reg["semi_y"]),
             float(reg.get("angle_deg", 0.0)),
             clip_box=reg.get("clip_box"),
+            pixel_blocks=pixel_blocks,
         )
 
     return out
