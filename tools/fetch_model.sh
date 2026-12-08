@@ -1,32 +1,18 @@
 #!/usr/bin/env bash
-# Fetch NudeNet 320n.onnx (nudenet==3.4.2) from PyPI wheel without installing onnxruntime.
+# Fetch NudeNet 320n.onnx (nudenet==3.4.2) and lightweight YOLOv8n-pose.onnx without keeping
+# onnxruntime, PyTorch, or Ultralytics in the app's runtime environment.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 DEST_DIR="${1:-models}"
-DEST_FILE="$DEST_DIR/320n.onnx"
-
-if [ -f "$DEST_FILE" ] && [ -s "$DEST_FILE" ]; then
-    echo "Model already present: $DEST_FILE"
-    exit 0
-fi
+NUDE_FILE="$DEST_DIR/320n.onnx"
+POSE_FILE="$DEST_DIR/yolov8n-pose.onnx"
 
 mkdir -p "$DEST_DIR"
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
 
 PIP_BIN="pip3"
 if [ -x ".venv/bin/pip" ]; then
     PIP_BIN=".venv/bin/pip"
-fi
-
-echo "Downloading nudenet==3.4.2 wheel..."
-"$PIP_BIN" download --no-deps --only-binary=:all: --dest "$TMP_DIR" "nudenet==3.4.2" >/dev/null
-
-WHEEL_PATH="$(find "$TMP_DIR" -maxdepth 1 -name 'nudenet-3.4.2-*.whl' | head -n 1)"
-if [ -z "$WHEEL_PATH" ]; then
-    echo "Error: failed to download nudenet==3.4.2 wheel" >&2
-    exit 1
 fi
 
 PY_BIN="python3"
@@ -34,7 +20,21 @@ if [ -x ".venv/bin/python" ]; then
     PY_BIN=".venv/bin/python"
 fi
 
-"$PY_BIN" - "$WHEEL_PATH" "$DEST_FILE" <<'PY'
+if [ -f "$NUDE_FILE" ] && [ -s "$NUDE_FILE" ]; then
+    echo "Model already present: $NUDE_FILE"
+else
+    TMP_DIR="$(mktemp -d)"
+    echo "Downloading nudenet==3.4.2 wheel..."
+    "$PIP_BIN" download --no-deps --only-binary=:all: --dest "$TMP_DIR" "nudenet==3.4.2" >/dev/null
+
+    WHEEL_PATH="$(find "$TMP_DIR" -maxdepth 1 -name 'nudenet-3.4.2-*.whl' | head -n 1)"
+    if [ -z "$WHEEL_PATH" ]; then
+        rm -rf "$TMP_DIR"
+        echo "Error: failed to download nudenet==3.4.2 wheel" >&2
+        exit 1
+    fi
+
+    "$PY_BIN" - "$WHEEL_PATH" "$NUDE_FILE" <<'PY'
 import sys, zipfile
 from pathlib import Path
 
@@ -46,3 +46,21 @@ with zipfile.ZipFile(wheel_path, "r") as zf:
     dest_file.write_bytes(zf.read(target))
 print(f"Extracted {target} -> {dest_file} ({dest_file.stat().st_size} bytes)")
 PY
+    rm -rf "$TMP_DIR"
+fi
+
+if [ -f "$POSE_FILE" ] && [ -s "$POSE_FILE" ]; then
+    echo "Model already present: $POSE_FILE"
+else
+    TMP_POSE="$(mktemp -d)"
+    trap 'rm -rf "$TMP_POSE"' EXIT
+    echo "Exporting lightweight yolov8n-pose.onnx in temporary environment..."
+    "$PY_BIN" -m venv "$TMP_POSE/venv"
+    "$TMP_POSE/venv/bin/pip" install -q ultralytics onnx
+    (
+        cd "$TMP_POSE"
+        "$TMP_POSE/venv/bin/python" -c "from ultralytics import YOLO; YOLO('yolov8n-pose.pt').export(format='onnx', imgsz=640, simplify=False)"
+    )
+    mv "$TMP_POSE/yolov8n-pose.onnx" "$POSE_FILE"
+    echo "Exported -> $POSE_FILE ($(stat -f%z "$POSE_FILE") bytes)"
+fi

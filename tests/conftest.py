@@ -35,6 +35,29 @@ class FakeDetector:
         return [c for c in candidates if c["score"] >= floor_confidence]
 
 
+class FakePoseDetector:
+    """Deterministic pose detector stub returning one standing person with full COCO-17 torso keypoints."""
+
+    available = True
+    error = None
+
+    def detect(self, img_bgr):
+        h, w = img_bgr.shape[:2]
+        kpts = np.zeros((17, 3), dtype=np.float32)
+        kpts[0] = [w * 0.50, h * 0.14, 0.9]   # nose
+        kpts[5] = [w * 0.36, h * 0.25, 0.9]   # left shoulder
+        kpts[6] = [w * 0.64, h * 0.25, 0.9]   # right shoulder
+        kpts[11] = [w * 0.40, h * 0.52, 0.9]  # left hip
+        kpts[12] = [w * 0.60, h * 0.52, 0.9]  # right hip
+        kpts[13] = [w * 0.40, h * 0.75, 0.9]  # left knee
+        kpts[14] = [w * 0.60, h * 0.75, 0.9]  # right knee
+        return [{
+            "box": [w * 0.05, h * 0.05, w * 0.95, h * 0.95],
+            "score": 0.95,
+            "kpts": kpts.tolist(),
+        }]
+
+
 def make_synthetic_image_bytes(width=640, height=480, ext=".jpg", seed=1):
     """Create synthetic textured image bytes (no talent or sensitive material)."""
     rng = np.random.default_rng(seed)
@@ -56,8 +79,8 @@ def make_synthetic_image_bytes(width=640, height=480, ext=".jpg", seed=1):
 
 @pytest.fixture
 def live_server():
-    """Start an isolated Blur Studio HTTP server with FakeDetector on a free ephemeral port."""
-    session = BlurSession(detector=FakeDetector())
+    """Start an isolated Blur Studio HTTP server with FakeDetector + FakePoseDetector on a free port."""
+    session = BlurSession(detector=FakeDetector(), pose_detector=FakePoseDetector())
     httpd = create_server(host="127.0.0.1", port=0, session=session)
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)

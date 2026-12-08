@@ -76,6 +76,19 @@ export function createReviewModal({
             w.textContent = 'Check';
             badgesEl.appendChild(w);
         }
+        if (rec.safety_count > 0) {
+            const s = document.createElement('span');
+            s.className = 'badge badge-info';
+            s.textContent = `Safety net (${rec.safety_count})`;
+            s.title = Array.isArray(rec.qc_flags) ? rec.qc_flags.join(', ') : '';
+            badgesEl.appendChild(s);
+        }
+        if (Array.isArray(rec.qc_flags) && rec.qc_flags.includes('exposed_without_person')) {
+            const u = document.createElement('span');
+            u.className = 'badge badge-warning';
+            u.textContent = 'No person';
+            badgesEl.appendChild(u);
+        }
     }
 
     function renderCurrent() {
@@ -97,7 +110,8 @@ export function createReviewModal({
 
         sensitivitySlider.value = String(rec.sensitivity);
         sensitivityValue.textContent = `${rec.sensitivity}% (threshold ${Number(rec.threshold).toFixed(2)})`;
-        regionCountEl.textContent = `${rec.blurred_count} of ${rec.total_candidates} regions blurred`;
+        const safetySuffix = rec.safety_count > 0 ? ` (+${rec.safety_count} safety net)` : '';
+        regionCountEl.textContent = `${rec.blurred_count} of ${rec.total_candidates} regions blurred${safetySuffix}`;
 
         btnPrev.disabled = list.length <= 1;
         btnNext.disabled = list.length <= 1;

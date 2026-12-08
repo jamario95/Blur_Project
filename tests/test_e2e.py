@@ -46,6 +46,8 @@ def test_e2e_upload_reload_modal_sensitivity_and_save(page, live_server, tmp_pat
     modal = page.locator("#review-modal")
     modal.wait_for(state="visible")
     assert "2 of 3 regions blurred" in page.locator("#region-count").inner_text()
+    assert "safety net" in page.locator("#region-count").inner_text()
+    assert page.locator("#modal-badges .badge-info").is_visible()
 
     # Toggle view mode with 'V' key: side-by-side -> slider -> side-by-side
     assert page.locator("#view-side-container").is_visible()

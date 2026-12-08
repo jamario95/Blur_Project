@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "Blur Studio"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 MIN_MACOS = "13.0"
 
 if getattr(sys, "frozen", False):
@@ -16,21 +16,31 @@ else:
 WEB_DIR = BASE_DIR / "web"
 
 
-def resolve_model_path():
-    """Return the path to the NudeNet 320n.onnx model file."""
-    override = os.environ.get("BLURSTUDIO_MODEL_PATH")
+def _resolve_asset(env_name, primary_rel, fallback_rel):
+    override = os.environ.get(env_name)
     if override is not None:
         return Path(override)
-    primary = BASE_DIR / "models" / "320n.onnx"
+    primary = BASE_DIR / primary_rel
     if primary.is_file():
         return primary
-    fallback = BASE_DIR / "320n.onnx"
+    fallback = BASE_DIR / fallback_rel
     if fallback.is_file():
         return fallback
     return primary
 
 
+def resolve_model_path():
+    """Return the path to the NudeNet 320n.onnx model file."""
+    return _resolve_asset("BLURSTUDIO_MODEL_PATH", "models/320n.onnx", "320n.onnx")
+
+
+def resolve_pose_model_path():
+    """Return the path to the YOLOv8n-pose ONNX model file."""
+    return _resolve_asset("BLURSTUDIO_POSE_MODEL_PATH", "models/yolov8n-pose.onnx", "yolov8n-pose.onnx")
+
+
 MODEL_PATH = resolve_model_path()
+POSE_MODEL_PATH = resolve_pose_model_path()
 
 # Port 5060/5061 are blocked by Chrome (ERR_UNSAFE_PORT); use 5071 with free-port fallback.
 SERVER_CONFIG = {
@@ -51,14 +61,40 @@ TARGET_CLASSES = (
     "ANUS_EXPOSED",
     "MALE_GENITALIA_EXPOSED",
 )
+TRIGGER_CLASSES = ("BUTTOCKS_EXPOSED", "ANUS_EXPOSED", "FEMALE_BREAST_EXPOSED")
+GENITAL_CLASSES = ("FEMALE_GENITALIA_EXPOSED", "MALE_GENITALIA_EXPOSED")
+
 DETECTOR_FLOOR_CONFIDENCE = 0.05
 THRESHOLD_MIN = 0.05
 THRESHOLD_MAX = 0.60
 DEFAULT_THRESHOLD = 0.20
 CHECK_CONFIDENCE = 0.45
+GENITAL_OK_SCORE = 0.35
 NMS_IOU_THRESHOLD = 0.45
 TILE_MIN_DIM = 640
 TILE_WINDOW_FRACTION = 0.60
+TTA_FLIP = True
+
+# Lightweight ONNX pose estimation parameters (YOLOv8n-pose)
+POSE_CONF = 0.25
+POSE_NMS_IOU = 0.60
+POSE_KP_CONF = 0.30
+POSE_TILE_MIN_DIM = 1600
+
+# Pelvis safety-net ellipse geometry (fractions of person scale S)
+ELLIPSE_SEMI_PERP = 0.13
+ELLIPSE_SEMI_TORSO = 0.095
+ELLIPSE_OFFSET = 0.045
+ELLIPSE_DOWN = 0.03
+ELLIPSE_SYM_RADIUS = 0.14
+ELLIPSE_CLIP_MARGIN = 0.10
+FACING_NOSE_THR = 0.12
+FACING_BUTT_THR = 0.02
+
+# Chest / both-breasts span geometry when FEMALE_BREAST_EXPOSED is detected
+CHEST_MIN_SHOULDER_FRAC = 0.08
+CHEST_SPAN_MIN_SHOULDER_MULT = 0.36
+CHEST_SPAN_MAX_SHOULDER_MULT = 0.56
 
 # Blur rendering parameters
 BLUR_EXPAND_RATIO = 0.30

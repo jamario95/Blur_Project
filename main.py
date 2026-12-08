@@ -343,6 +343,8 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
             "version": APP_VERSION,
             "model_available": sess.detector.available,
             "model_error": sess.detector.error,
+            "pose_model_available": sess.pose_detector.available,
+            "pose_model_error": sess.pose_detector.error,
             "default_threshold": DEFAULT_THRESHOLD,
             "default_sensitivity": threshold_to_sensitivity(DEFAULT_THRESHOLD),
             "threshold_min": THRESHOLD_MIN,
@@ -593,6 +595,7 @@ def main():
     print("=" * 60)
     print(f"  Server:   {app_url}")
     print(f"  Detector: {'Loaded' if session.detector.available else session.detector.error}")
+    print(f"  Pose:     {'Loaded' if session.pose_detector.available else session.pose_detector.error}")
     print("=" * 60)
 
     if os.environ.get("BLURSTUDIO_NO_BROWSER") != "1":

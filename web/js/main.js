@@ -103,6 +103,19 @@ function createCard(rec) {
         w.textContent = 'Check';
         badges.appendChild(w);
     }
+    if (rec.safety_count > 0) {
+        const s = document.createElement('span');
+        s.className = 'badge badge-info';
+        s.textContent = 'Safety net';
+        s.title = Array.isArray(rec.qc_flags) ? rec.qc_flags.join(', ') : '';
+        badges.appendChild(s);
+    }
+    if (Array.isArray(rec.qc_flags) && rec.qc_flags.includes('exposed_without_person')) {
+        const u = document.createElement('span');
+        u.className = 'badge badge-warning';
+        u.textContent = 'No person';
+        badges.appendChild(u);
+    }
     thumbWrap.appendChild(badges);
 
     const body = document.createElement('div');
@@ -118,7 +131,8 @@ function createCard(rec) {
     const dims = document.createElement('span');
     dims.textContent = `${rec.width}×${rec.height}`;
     const sens = document.createElement('span');
-    sens.textContent = `${rec.blurred_count}/${rec.total_candidates} (${rec.sensitivity}%)`;
+    const safetyTxt = rec.safety_count > 0 ? ` +${rec.safety_count} safety` : '';
+    sens.textContent = `${rec.blurred_count}/${rec.total_candidates}${safetyTxt} (${rec.sensitivity}%)`;
     meta.append(dims, sens);
 
     const actions = document.createElement('div');
@@ -331,6 +345,10 @@ async function init() {
             modelStatusPill.classList.add('error');
             modelStatusText.textContent = 'Model missing (320n.onnx)';
             showToast(cfg.model_error || 'NudeNet 320n.onnx model is not loaded.', { type: 'error' });
+        } else if (cfg.pose_model_available) {
+            modelStatusText.textContent = 'Offline · NudeNet 320n + Pose';
+        } else {
+            modelStatusText.textContent = 'Offline · NudeNet 320n (no pose)';
         }
         if (cfg.output_dir) {
             outputDirInput.value = cfg.output_dir;

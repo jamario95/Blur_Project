@@ -36,6 +36,10 @@ if [ ! -f "models/320n.onnx" ]; then
     echo "Error: models/320n.onnx is missing."
     exit 1
 fi
+if [ ! -f "models/yolov8n-pose.onnx" ]; then
+    echo "Error: models/yolov8n-pose.onnx is missing."
+    exit 1
+fi
 
 MIN_MACOS=$("$PY" -c "from config import MIN_MACOS; print(MIN_MACOS)")
 
@@ -53,12 +57,14 @@ echo "Compiling BlurStudio.app..."
     --noconfirm \
     --add-data "web:web" \
     --add-data "models/320n.onnx:models" \
+    --add-data "models/yolov8n-pose.onnx:models" \
     --hidden-import "cv2" \
     --hidden-import "numpy" \
     --hidden-import "PIL.Image" \
     --hidden-import "PIL.ImageOps" \
     --hidden-import "config" \
     --hidden-import "detector" \
+    --hidden-import "geometry" \
     --hidden-import "blur" \
     --hidden-import "media" \
     --hidden-import "service" \

@@ -21,7 +21,8 @@ from config import (
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
-from detector import NudeNetDetector
+from detector import NudeNetDetector, PoseDetector
+from geometry import plan_safety_regions
 from media import (
     decode_image_bytes,
     encode_export_jpeg,
@@ -91,6 +92,7 @@ class ImageRecord:
     blurred_preview_path: Path
     blurred_thumb_path: Path
     candidates: list = field(default_factory=list)
+    persons: list = field(default_factory=list)
     threshold: float = DEFAULT_THRESHOLD
     revision: int = 1
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -102,11 +104,15 @@ class ImageRecord:
     def active_detections(self):
         return [d for d in self.candidates if d["score"] >= self.threshold]
 
+    def extra_regions_and_flags(self):
+        return plan_safety_regions(self.candidates, self.persons, (self.height, self.width), self.threshold)
+
     def check_count(self):
         return sum(1 for d in self.active_detections() if d["score"] < CHECK_CONFIDENCE)
 
     def to_dict(self):
         active = self.active_detections()
+        extra_regions, qc_flags = self.extra_regions_and_flags()
         blurred_count = len(active)
         total_candidates = len(self.candidates)
         check_count = sum(1 for d in active if d["score"] < CHECK_CONFIDENCE)
@@ -119,8 +125,11 @@ class ImageRecord:
             "sensitivity": self.sensitivity,
             "blurred_count": blurred_count,
             "total_candidates": total_candidates,
+            "safety_count": len(extra_regions),
+            "persons_count": len(self.persons),
+            "qc_flags": qc_flags,
             "check_count": check_count,
-            "no_detections": blurred_count == 0,
+            "no_detections": blurred_count == 0 and len(extra_regions) == 0,
             "needs_check": check_count > 0,
             "revision": self.revision,
             "thumb_url": f"/preview/{self.id}/thumb?v={self.revision}",
@@ -174,9 +183,10 @@ class _ImageCache:
 class BlurSession:
     """Manages uploaded images in a temporary directory cleaned up at exit."""
 
-    def __init__(self, detector=None):
+    def __init__(self, detector=None, pose_detector=None):
         cleanup_stale_temp_dirs()
         self.detector = detector if detector is not None else NudeNetDetector()
+        self.pose_detector = pose_detector if pose_detector is not None else PoseDetector()
         self._temp_dir_obj = tempfile.TemporaryDirectory(prefix=TEMP_PREFIX)
         self.temp_dir = Path(self._temp_dir_obj.name)
         self._images = OrderedDict()
@@ -205,12 +215,13 @@ class BlurSession:
 
     def _render_blurred_previews(self, rec, full_bgr):
         active = rec.active_detections()
-        blurred_bgr = apply_blur(full_bgr, active)
+        extra_regions, _ = rec.extra_regions_and_flags()
+        blurred_bgr = apply_blur(full_bgr, active, extra_regions=extra_regions)
         rec.blurred_preview_path.write_bytes(encode_preview_jpeg(blurred_bgr))
         rec.blurred_thumb_path.write_bytes(encode_thumbnail_jpeg(blurred_bgr))
 
     def add_image(self, filename, raw_bytes):
-        """Validate, store, detect (>= 0.05), blur at default threshold, and generate previews."""
+        """Validate, store, detect (>= 0.05) + pose, blur at default threshold, and generate previews."""
         safe_name = sanitize_filename(Path(str(filename or "")).name, "")
         if not safe_name or not is_supported_filename(safe_name):
             raise ValueError(f"Unsupported file format: {filename}")
@@ -242,6 +253,7 @@ class BlurSession:
         orig_preview_path.write_bytes(encode_preview_jpeg(bgr))
 
         candidates = self.detector.detect(bgr, floor_confidence=DETECTOR_FLOOR_CONFIDENCE)
+        persons = self.pose_detector.detect(bgr) if self.pose_detector.available else []
         h, w = bgr.shape[:2]
 
         rec = ImageRecord(
@@ -254,6 +266,7 @@ class BlurSession:
             blurred_preview_path=blurred_preview_path,
             blurred_thumb_path=blurred_thumb_path,
             candidates=candidates,
+            persons=persons,
             threshold=DEFAULT_THRESHOLD,
         )
         self._render_blurred_previews(rec, bgr)
@@ -349,7 +362,9 @@ class BlurSession:
                 full_bgr, icc = self._load_fullres(rec)
                 if full_bgr is None:
                     raise RuntimeError(f"Original image missing: {rec.filename}")
-                blurred_bgr = apply_blur(full_bgr, rec.active_detections())
+                active = rec.active_detections()
+                extra_regions, _ = rec.extra_regions_and_flags()
+                blurred_bgr = apply_blur(full_bgr, active, extra_regions=extra_regions)
                 jpeg_bytes = encode_export_jpeg(blurred_bgr, icc_profile=icc)
                 dest = unique_output_path(out_path, rec.filename)
                 dest.write_bytes(jpeg_bytes)
@@ -358,7 +373,8 @@ class BlurSession:
                     "source": rec.filename,
                     "output_name": dest.name,
                     "output_path": str(dest),
-                    "blurred_count": len(rec.active_detections()),
+                    "blurred_count": len(active),
+                    "safety_count": len(extra_regions),
                 })
 
         return {

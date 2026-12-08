@@ -176,6 +176,8 @@ def test_full_pipeline_process_preview_sensitivity_and_save(live_server, tmp_pat
     assert rec1["total_candidates"] == 3  # 0.55, 0.25, 0.08
     assert rec1["blurred_count"] == 2     # at default 0.20: 0.55 and 0.25
     assert rec1["check_count"] == 1       # 0.25 < 0.45
+    assert rec1["safety_count"] == 2      # pelvis safety ellipse + both-breasts span
+    assert set(rec1["qc_flags"]) == {"pelvis_safety_net", "chest_span"}
 
     # Gallery persists on GET /api/images
     st_list, _, list_raw = _request(f"{url}/api/images")
@@ -201,6 +203,7 @@ def test_full_pipeline_process_preview_sensitivity_and_save(live_server, tmp_pat
     updated_0 = json.loads(raw_s0)["image"]
     assert updated_0["threshold"] == 0.60
     assert updated_0["blurred_count"] == 0
+    assert updated_0["safety_count"] == 0
     assert updated_0["no_detections"] is True
 
     # Save at 0% sensitivity

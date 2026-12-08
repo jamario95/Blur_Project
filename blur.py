@@ -1,5 +1,7 @@
 """Blur Studio — irreversible pixel-baked region anonymization."""
 
+import math
+
 import cv2
 import numpy as np
 
@@ -55,19 +57,99 @@ def _pixelate_and_blur(patch):
     return cv2.GaussianBlur(pixelated, (0, 0), sigmaX=sigma_x, sigmaY=sigma_y)
 
 
-def apply_blur(img_bgr, detections):
-    """Return a copy of `img_bgr` with each detection permanently pixelated & blurred.
+def _blend_ellipse_region(out, src_img, cx, cy, rx, ry, angle_deg, clip_box=None):
+    """Pixelate+blur an oriented ellipse from `src_img` and composite onto `out`."""
+    h, w = out.shape[:2]
+    rx = max(2.0, float(rx))
+    ry = max(2.0, float(ry))
+    outer_scale = 1.08
+    inner_scale = 0.90
 
-    - If `detections` is empty, returns an identical copy.
-    - Expands each box by 30% (min 12 px), pixelates to ~6 blocks, applies strong Gaussian,
-      and composites via a feathered ellipse whose semi-axes cover the entire original box.
+    rad = math.radians(float(angle_deg))
+    cos_a = math.cos(rad)
+    sin_a = math.sin(rad)
+
+    orx = rx * outer_scale
+    ory = ry * outer_scale
+    half_bb_x = math.hypot(orx * cos_a, ory * sin_a) + 2.0
+    half_bb_y = math.hypot(orx * sin_a, ory * cos_a) + 2.0
+
+    ex1 = max(0, int(math.floor(cx - half_bb_x)))
+    ey1 = max(0, int(math.floor(cy - half_bb_y)))
+    ex2 = min(w, int(math.ceil(cx + half_bb_x)))
+    ey2 = min(h, int(math.ceil(cy + half_bb_y)))
+
+    if clip_box is not None:
+        cbx1, cby1, cbx2, cby2 = [int(round(v)) for v in clip_box]
+        ex1 = max(ex1, max(0, cbx1))
+        ey1 = max(ey1, max(0, cby1))
+        ex2 = min(ex2, min(w, cbx2))
+        ey2 = min(ey2, min(h, cby2))
+
+    if ex2 <= ex1 or ey2 <= ey1:
+        return
+
+    src_patch = src_img[ey1:ey2, ex1:ex2]
+    if src_patch.size == 0:
+        return
+
+    blurred_patch = _pixelate_and_blur(src_patch)
+
+    ph, pw = src_patch.shape[:2]
+    lx = cx - ex1
+    ly = cy - ey1
+    xs = np.arange(pw, dtype=np.float32)[None, :] - lx
+    ys = np.arange(ph, dtype=np.float32)[:, None] - ly
+
+    xr = xs * cos_a + ys * sin_a
+    yr = -xs * sin_a + ys * cos_a
+    dist = np.sqrt((xr / rx) ** 2 + (yr / ry) ** 2)
+
+    t = np.clip((outer_scale - dist) / (outer_scale - inner_scale), 0.0, 1.0)
+    alpha = t * t * (3.0 - 2.0 * t)
+
+    if clip_box is not None:
+        # Soften edges if the ellipse touches clip_box so no hard seam appears
+        fade = 6.0
+        dist_left = (np.arange(pw, dtype=np.float32) + 1.0) / fade
+        dist_right = (pw - np.arange(pw, dtype=np.float32)) / fade
+        dist_top = (np.arange(ph, dtype=np.float32) + 1.0) / fade
+        dist_bottom = (ph - np.arange(ph, dtype=np.float32)) / fade
+        edge_x = np.minimum(dist_left, dist_right)[None, :] if ex1 > 0 or ex2 < w else 1.0
+        edge_y = np.minimum(dist_top, dist_bottom)[:, None] if ey1 > 0 or ey2 < h else 1.0
+        if ex1 == 0:
+            edge_x = dist_right[None, :] if ex2 < w else 1.0
+        elif ex2 == w:
+            edge_x = dist_left[None, :]
+        if ey1 == 0:
+            edge_y = dist_bottom[:, None] if ey2 < h else 1.0
+        elif ey2 == h:
+            edge_y = dist_top[:, None]
+        clip_taper = np.clip(np.minimum(edge_x, edge_y), 0.0, 1.0)
+        alpha = alpha * clip_taper
+
+    alpha = alpha[..., None]
+
+    base = out[ey1:ey2, ex1:ex2].astype(np.float32)
+    composited = blurred_patch.astype(np.float32) * alpha + base * (1.0 - alpha)
+    out[ey1:ey2, ex1:ex2] = np.clip(composited + 0.5, 0, 255).astype(np.uint8)
+
+
+def apply_blur(img_bgr, detections, extra_regions=None):
+    """Return a copy of `img_bgr` with each detection and safety region permanently blurred.
+
+    - If both `detections` and `extra_regions` are empty, returns an identical copy.
+    - Box detections expand by 30% (min 12 px), pixelate to ~6 blocks, apply strong Gaussian,
+      and composite via a feathered ellipse covering the original box.
+    - Extra regions (pelvis safety ellipses, both-breasts chest spans) render as oriented
+      feathered ellipses clipped to the person bounds.
     """
     out = img_bgr.copy()
-    if not detections:
+    if not detections and not extra_regions:
         return out
 
     h, w = out.shape[:2]
-    for det in detections:
+    for det in detections or ():
         raw_box = det["box"] if isinstance(det, dict) else det
         orig = clamp_box(raw_box, w, h)
         if orig is None:
@@ -76,42 +158,23 @@ def apply_blur(img_bgr, detections):
         bw = x2 - x1
         bh = y2 - y1
 
-        # Expanded region for blur generation (30%, min 12 px on each side)
-        pad_x = max(BLUR_MIN_EXPAND_PX, int(round(bw * BLUR_EXPAND_RATIO)))
-        pad_y = max(BLUR_MIN_EXPAND_PX, int(round(bh * BLUR_EXPAND_RATIO)))
-
-        # Working ROI includes an extra feather margin so the ellipse fades to 0 inside the ROI
         rx = max(bw * 0.5 + 8.0, BLUR_ELLIPSE_SCALE * (bw * (1.0 + BLUR_EXPAND_RATIO) * 0.5))
         ry = max(bh * 0.5 + 8.0, BLUR_ELLIPSE_SCALE * (bh * (1.0 + BLUR_EXPAND_RATIO) * 0.5))
-        outer_scale = 1.08
-        inner_scale = 0.91
+        cx = (x1 + x2) * 0.5
+        cy = (y1 + y2) * 0.5
+        _blend_ellipse_region(out, img_bgr, cx, cy, rx, ry, 0.0, clip_box=None)
 
-        roi_pad_x = max(pad_x, int(np.ceil(rx * outer_scale - bw * 0.5)) + 2)
-        roi_pad_y = max(pad_y, int(np.ceil(ry * outer_scale - bh * 0.5)) + 2)
-
-        ex1 = max(0, x1 - roi_pad_x)
-        ey1 = max(0, y1 - roi_pad_y)
-        ex2 = min(w, x2 + roi_pad_x)
-        ey2 = min(h, y2 + roi_pad_y)
-
-        patch = out[ey1:ey2, ex1:ex2]
-        if patch.size == 0:
-            continue
-
-        blurred_patch = _pixelate_and_blur(patch)
-
-        ph, pw = patch.shape[:2]
-        cx = ((x1 + x2) * 0.5) - ex1
-        cy = ((y1 + y2) * 0.5) - ey1
-
-        xs = np.arange(pw, dtype=np.float32)[None, :] - cx
-        ys = np.arange(ph, dtype=np.float32)[:, None] - cy
-        dist = np.sqrt((xs / rx) ** 2 + (ys / ry) ** 2)
-
-        t = np.clip((outer_scale - dist) / (outer_scale - inner_scale), 0.0, 1.0)
-        alpha = (t * t * (3.0 - 2.0 * t))[..., None]
-
-        composited = blurred_patch.astype(np.float32) * alpha + patch.astype(np.float32) * (1.0 - alpha)
-        out[ey1:ey2, ex1:ex2] = np.clip(composited + 0.5, 0, 255).astype(np.uint8)
+    for reg in extra_regions or ():
+        cx, cy = reg["center"]
+        _blend_ellipse_region(
+            out,
+            img_bgr,
+            float(cx),
+            float(cy),
+            float(reg["semi_x"]),
+            float(reg["semi_y"]),
+            float(reg.get("angle_deg", 0.0)),
+            clip_box=reg.get("clip_box"),
+        )
 
     return out
