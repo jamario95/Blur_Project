@@ -188,8 +188,9 @@
             </header>
 
             <div class="modal-body">
-                <!-- Mode 1: Original next to Blurred -->
-                <div class="compare-side-by-side" id="view-side-container">
+                <div class="modal-stage-area">
+                    <!-- Mode 1: Original next to Blurred -->
+                    <div class="compare-side-by-side" id="view-side-container">
                     <figure class="compare-pane">
                         <figcaption>Original</figcaption>
                         <div class="pane-img-wrap">
@@ -197,7 +198,7 @@
                         </div>
                     </figure>
                     <figure class="compare-pane">
-                        <figcaption>Blurred <span class="pane-hint" id="modal-edit-hint">(click box to ignore/restore)</span></figcaption>
+                        <figcaption>Blurred <span class="pane-hint" id="modal-edit-hint">(drag box to move, corner to resize)</span></figcaption>
                         <div class="pane-img-wrap">
                             <div class="blur-stage" id="blur-stage">
                                 <img id="modal-blurred-img" alt="Blurred photo" draggable="false">
@@ -220,6 +221,34 @@
                         </div>
                     </div>
                 </div>
+                </div>
+
+                <!-- Region & Box Management Sidebar -->
+                <aside class="modal-regions-sidebar" id="modal-regions-sidebar" aria-label="Blur boxes on this photo">
+                    <div class="sidebar-header">
+                        <div class="sidebar-title-row">
+                            <h3>Blur boxes</h3>
+                            <span class="sidebar-count" id="sidebar-regions-count">0</span>
+                        </div>
+                        <div class="sidebar-actions">
+                            <button type="button" class="btn btn-secondary btn-sm" id="btn-sidebar-add-box" title="Drag on Blurred photo to create a new box">+ Create box</button>
+                            <button type="button" class="btn btn-ghost btn-sm" id="btn-sidebar-reset" hidden title="Reset all box edits on this photo">Reset</button>
+                        </div>
+                    </div>
+                    <p class="sidebar-hint">Check/uncheck to toggle, ✕ to delete, drag on photo or use controls below to move &amp; resize.</p>
+                    <div class="regions-list" id="regions-list"></div>
+                    <div class="sidebar-nudge" id="sidebar-nudge" hidden>
+                        <div class="sidebar-nudge-title" id="sidebar-nudge-title">Selected box</div>
+                        <div class="sidebar-nudge-grid">
+                            <button type="button" class="btn btn-secondary btn-xs" data-nudge="left" title="Move left">←</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-nudge="up" title="Move up">↑</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-nudge="down" title="Move down">↓</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-nudge="right" title="Move right">→</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-nudge="shrink" title="Shrink box">−Size</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-nudge="grow" title="Expand box">+Size</button>
+                        </div>
+                    </div>
+                </aside>
             </div>
 
             <footer class="modal-footer">

@@ -129,6 +129,8 @@ class ImageRecord:
     context_detections: list = field(default_factory=list)
     persons: list = field(default_factory=list)
     disabled_region_ids: set = field(default_factory=set)
+    deleted_region_ids: set = field(default_factory=set)
+    box_overrides: dict = field(default_factory=dict)
     manual_boxes: list = field(default_factory=list)
     threshold: float = DEFAULT_THRESHOLD
     revision: int = 1
@@ -137,6 +139,26 @@ class ImageRecord:
     @property
     def sensitivity(self):
         return threshold_to_sensitivity(self.threshold)
+
+    def _parse_box_payload(self, payload):
+        """Parse norm_box or pixel box from payload, clamped to image bounds."""
+        norm_box = payload.get("norm_box")
+        px_box = payload.get("box")
+        if isinstance(norm_box, list) and len(norm_box) == 4:
+            nx1, ny1, nx2, ny2 = [max(0.0, min(1.0, float(v))) for v in norm_box]
+            x1 = int(round(min(nx1, nx2) * self.width))
+            y1 = int(round(min(ny1, ny2) * self.height))
+            x2 = int(round(max(nx1, nx2) * self.width))
+            y2 = int(round(max(ny1, ny2) * self.height))
+        elif isinstance(px_box, list) and len(px_box) == 4:
+            x1, y1, x2, y2 = [int(round(float(v))) for v in px_box]
+            x1, x2 = max(0, min(x1, x2)), min(self.width, max(x1, x2))
+            y1, y2 = max(0, min(y1, y2)), min(self.height, max(y1, y2))
+        else:
+            raise ValueError("norm_box or box [x1, y1, x2, y2] is required")
+        if x2 - x1 < 4 or y2 - y1 < 4:
+            raise ValueError("Blur box is too small")
+        return [x1, y1, x2, y2]
 
     def _norm_box(self, box):
         w = max(1, self.width)
@@ -152,8 +174,13 @@ class ImageRecord:
     def _indexed_candidates(self):
         out = []
         for idx, cand in enumerate(self.candidates):
+            rid = f"cand_{idx}"
+            if rid in self.deleted_region_ids:
+                continue
             item = dict(cand)
-            item["_cid"] = f"cand_{idx}"
+            item["_cid"] = rid
+            if rid in self.box_overrides:
+                item["box"] = list(self.box_overrides[rid])
             out.append(item)
         return out
 
@@ -206,32 +233,46 @@ class ImageRecord:
         active_safety = []
         for idx, reg in enumerate(raw_safety):
             rid = f"safety_{reg['kind']}_{idx}"
+            if rid in self.deleted_region_ids:
+                continue
+            reg_copy = dict(reg)
+            if rid in self.box_overrides:
+                bx = list(self.box_overrides[rid])
+                x1, y1, x2, y2 = bx
+                reg_copy["box"] = bx
+                reg_copy["clip_box"] = bx
+                reg_copy["center"] = ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
+                reg_copy["semi_x"] = max(2.0, (x2 - x1) / 2.0)
+                reg_copy["semi_y"] = max(2.0, (y2 - y1) / 2.0)
             disabled = rid in self.disabled_region_ids
-            box = reg.get("box") or [0, 0, 0, 0]
+            box = reg_copy.get("box") or [0, 0, 0, 0]
             ui_regions.append({
                 "id": rid,
-                "kind": reg["kind"],
-                "label": "PELVIS_SAFETY_NET" if reg["kind"] == "pelvis_ellipse" else "CHEST_SPAN",
+                "kind": reg_copy["kind"],
+                "label": "PELVIS_SAFETY_NET" if reg_copy["kind"] == "pelvis_ellipse" else "CHEST_SPAN",
                 "score": None,
                 "box": [int(v) for v in box],
                 "norm_box": self._norm_box(box),
                 "disabled": disabled,
             })
             if not disabled:
-                active_safety.append(reg)
+                active_safety.append(reg_copy)
 
         active_manual = []
         for mbox in self.manual_boxes:
+            mid = mbox["id"]
+            disabled = mid in self.disabled_region_ids
             ui_regions.append({
-                "id": mbox["id"],
+                "id": mid,
                 "kind": "manual",
                 "label": "MANUAL_BLUR",
                 "score": 1.0,
                 "box": [int(v) for v in mbox["box"]],
                 "norm_box": self._norm_box(mbox["box"]),
-                "disabled": False,
+                "disabled": disabled,
             })
-            active_manual.append(mbox)
+            if not disabled:
+                active_manual.append(mbox)
 
         return active_dets, active_safety, active_manual, ui_regions, qc_flags
 
@@ -255,6 +296,12 @@ class ImageRecord:
             "persons_count": len(self.persons),
             "qc_flags": qc_flags,
             "regions": ui_regions,
+            "has_region_edits": bool(
+                self.disabled_region_ids
+                or self.deleted_region_ids
+                or self.box_overrides
+                or self.manual_boxes
+            ),
             "check_count": check_count,
             "no_detections": blurred_count == 0 and len(active_safety) == 0,
             "needs_check": check_count > 0,
@@ -614,39 +661,48 @@ class BlurSession:
                 rid = str(payload.get("region_id") or "")
                 if not rid:
                     raise ValueError("region_id is required")
+                if rid in rec.disabled_region_ids:
+                    rec.disabled_region_ids.remove(rid)
+                else:
+                    rec.disabled_region_ids.add(rid)
+            elif action == "add_manual":
+                box = rec._parse_box_payload(payload)
+                rec.manual_boxes.append({
+                    "id": f"manual_{uuid.uuid4().hex[:8]}",
+                    "box": box,
+                })
+            elif action == "update_box":
+                rid = str(payload.get("region_id") or "")
+                if not rid:
+                    raise ValueError("region_id is required")
+                if rid in rec.deleted_region_ids:
+                    raise ValueError("Cannot update a deleted region")
+                box = rec._parse_box_payload(payload)
+                if rid.startswith("manual_"):
+                    matched = False
+                    for mbox in rec.manual_boxes:
+                        if mbox["id"] == rid:
+                            mbox["box"] = box
+                            matched = True
+                            break
+                    if not matched:
+                        raise ValueError("Manual blur box not found")
+                else:
+                    rec.box_overrides[rid] = box
+            elif action in ("delete", "remove_manual"):
+                rid = str(payload.get("region_id") or "")
+                if not rid:
+                    raise ValueError("region_id is required")
                 if rid.startswith("manual_"):
                     rec.manual_boxes = [m for m in rec.manual_boxes if m["id"] != rid]
                 else:
-                    if rid in rec.disabled_region_ids:
-                        rec.disabled_region_ids.remove(rid)
-                    else:
-                        rec.disabled_region_ids.add(rid)
-            elif action == "add_manual":
-                norm_box = payload.get("norm_box")
-                px_box = payload.get("box")
-                if isinstance(norm_box, list) and len(norm_box) == 4:
-                    nx1, ny1, nx2, ny2 = [max(0.0, min(1.0, float(v))) for v in norm_box]
-                    x1 = int(round(min(nx1, nx2) * rec.width))
-                    y1 = int(round(min(ny1, ny2) * rec.height))
-                    x2 = int(round(max(nx1, nx2) * rec.width))
-                    y2 = int(round(max(ny1, ny2) * rec.height))
-                elif isinstance(px_box, list) and len(px_box) == 4:
-                    x1, y1, x2, y2 = [int(round(float(v))) for v in px_box]
-                    x1, x2 = max(0, min(x1, x2)), min(rec.width, max(x1, x2))
-                    y1, y2 = max(0, min(y1, y2)), min(rec.height, max(y1, y2))
-                else:
-                    raise ValueError("norm_box or box [x1, y1, x2, y2] is required")
-                if x2 - x1 < 4 or y2 - y1 < 4:
-                    raise ValueError("Manual blur box is too small")
-                rec.manual_boxes.append({
-                    "id": f"manual_{uuid.uuid4().hex[:8]}",
-                    "box": [x1, y1, x2, y2],
-                })
-            elif action == "remove_manual":
-                rid = str(payload.get("region_id") or "")
-                rec.manual_boxes = [m for m in rec.manual_boxes if m["id"] != rid]
+                    rec.deleted_region_ids.add(rid)
+                    rec.box_overrides.pop(rid, None)
+                rec.disabled_region_ids.discard(rid)
             elif action == "reset_regions":
                 rec.disabled_region_ids.clear()
+                rec.deleted_region_ids.clear()
+                rec.box_overrides.clear()
                 rec.manual_boxes.clear()
             else:
                 raise ValueError(f"Unsupported region action: {action}")

@@ -18,6 +18,13 @@ export function createReviewModal({
     const btnResetRegions = document.getElementById('btn-reset-regions');
     const editHint = document.getElementById('modal-edit-hint');
 
+    const sidebarCountEl = document.getElementById('sidebar-regions-count');
+    const btnSidebarAddBox = document.getElementById('btn-sidebar-add-box');
+    const btnSidebarReset = document.getElementById('btn-sidebar-reset');
+    const regionsListEl = document.getElementById('regions-list');
+    const sidebarNudgeEl = document.getElementById('sidebar-nudge');
+    const sidebarNudgeTitleEl = document.getElementById('sidebar-nudge-title');
+
     const sideContainer = document.getElementById('view-side-container');
     const sliderContainer = document.getElementById('view-slider-container');
 
@@ -45,9 +52,11 @@ export function createReviewModal({
     let viewMode = 'side'; // 'side' | 'slider'
     let showBoxes = true;
     let addBoxMode = false;
+    let selectedRegionId = null;
     let splitPct = 50;
     let draggingSlider = false;
-    let drawingBox = null; // { startX, startY }
+    let drawingBox = null; // { startX, startY, curX, curY }
+    let dragBoxState = null; // { regionId, mode, startClientX, startClientY, startNorm, curNorm, boxEl, imgRect, moved }
     let pendingRequestId = 0;
 
     function sensitivityToThreshold(pct) {
@@ -82,13 +91,28 @@ export function createReviewModal({
     function setAddBoxMode(flag) {
         addBoxMode = Boolean(flag);
         btnAddBoxMode.classList.toggle('active-toggle', addBoxMode);
+        if (btnSidebarAddBox) {
+            btnSidebarAddBox.classList.toggle('active-toggle', addBoxMode);
+            btnSidebarAddBox.textContent = addBoxMode ? 'Cancel draw' : '+ Create box';
+        }
         blurStage.classList.toggle('drawing-mode', addBoxMode);
         editHint.textContent = addBoxMode
-            ? '(drag on photo to add manual blur box)'
-            : '(click box to ignore/restore)';
+            ? '(drag on photo to draw new blur box)'
+            : '(drag box to move, corner to resize)';
         if (addBoxMode && viewMode !== 'side') {
             setViewMode('side');
         }
+    }
+
+    function selectRegion(regionId) {
+        selectedRegionId = regionId || null;
+        if (selectedRegionId && viewMode !== 'side') {
+            setViewMode('side');
+        }
+        if (selectedRegionId && !showBoxes) {
+            setShowBoxes(true);
+        }
+        renderCurrent();
     }
 
     function formatLabel(reg) {
@@ -99,54 +123,264 @@ export function createReviewModal({
         return reg.score != null ? `${short} ${Number(reg.score).toFixed(2)}` : short;
     }
 
-    function renderOverlay(rec) {
+    function applyBoxStyle(boxEl, normBox) {
+        const [nx1, ny1, nx2, ny2] = normBox;
+        boxEl.style.left = `${(nx1 * 100).toFixed(3)}%`;
+        boxEl.style.top = `${(ny1 * 100).toFixed(3)}%`;
+        boxEl.style.width = `${(Math.max(0.008, nx2 - nx1) * 100).toFixed(3)}%`;
+        boxEl.style.height = `${(Math.max(0.008, ny2 - ny1) * 100).toFixed(3)}%`;
+    }
+
+    function clampNormBox(nx1, ny1, nx2, ny2) {
+        const minSize = 0.015;
+        let x1 = Math.max(0, Math.min(1 - minSize, nx1));
+        let y1 = Math.max(0, Math.min(1 - minSize, ny1));
+        let x2 = Math.max(x1 + minSize, Math.min(1, nx2));
+        let y2 = Math.max(y1 + minSize, Math.min(1, ny2));
+        return [
+            Number(x1.toFixed(5)),
+            Number(y1.toFixed(5)),
+            Number(x2.toFixed(5)),
+            Number(y2.toFixed(5)),
+        ];
+    }
+
+    function renderRegions(rec) {
         regionOverlay.replaceChildren();
+        regionsListEl.replaceChildren();
+
         const regions = Array.isArray(rec.regions) ? rec.regions : [];
-        let hasEdits = Number(rec.manual_count || 0) > 0;
+        if (selectedRegionId && !regions.some((r) => r.id === selectedRegionId)) {
+            selectedRegionId = null;
+        }
+        if (!selectedRegionId && regions.length > 0) {
+            selectedRegionId = regions[0].id;
+        }
+
+        const hasEdits = Boolean(
+            rec.has_region_edits
+            || Number(rec.manual_count || 0) > 0
+            || regions.some((r) => r.disabled || r.kind === 'manual')
+        );
+
+        let selectedRegion = null;
 
         for (const reg of regions) {
-            if (reg.disabled) hasEdits = true;
-            const nb = reg.norm_box;
-            if (!Array.isArray(nb) || nb.length !== 4) continue;
-            const [nx1, ny1, nx2, ny2] = nb;
+            const nb = Array.isArray(reg.norm_box) && reg.norm_box.length === 4 ? reg.norm_box : null;
+            const isSelected = reg.id === selectedRegionId;
+            if (isSelected) selectedRegion = reg;
 
-            const boxEl = document.createElement('div');
-            boxEl.className = 'region-box';
+            // 1. Photo overlay box (select, move, resize)
+            if (nb) {
+                const boxEl = document.createElement('div');
+                boxEl.className = 'region-box';
+                if (reg.kind === 'pelvis_ellipse' || reg.kind === 'chest_span') {
+                    boxEl.classList.add('kind-safety');
+                } else if (reg.kind === 'manual') {
+                    boxEl.classList.add('kind-manual');
+                }
+                if (reg.disabled) {
+                    boxEl.classList.add('disabled');
+                }
+                if (isSelected) {
+                    boxEl.classList.add('selected');
+                }
+                boxEl.dataset.regionId = reg.id;
+                applyBoxStyle(boxEl, nb);
+                boxEl.title = 'Drag to move box · Drag corner handle to resize';
+
+                const tag = document.createElement('span');
+                tag.className = 'region-tag';
+                tag.textContent = formatLabel(reg);
+                boxEl.appendChild(tag);
+
+                const handle = document.createElement('div');
+                handle.className = 'region-resize-handle';
+                handle.title = 'Drag to resize box';
+                handle.addEventListener('pointerdown', (e) => {
+                    if (addBoxMode || e.button !== 0) return;
+                    e.stopPropagation();
+                    const imgRect = modalBlurredImg.getBoundingClientRect();
+                    if (imgRect.width <= 0 || imgRect.height <= 0) return;
+                    dragBoxState = {
+                        regionId: reg.id,
+                        mode: 'resize',
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
+                        startNorm: [...nb],
+                        curNorm: [...nb],
+                        boxEl,
+                        imgRect,
+                        moved: false,
+                    };
+                    boxEl.setPointerCapture(e.pointerId);
+                });
+                boxEl.appendChild(handle);
+
+                boxEl.addEventListener('pointerdown', (e) => {
+                    if (addBoxMode || e.button !== 0) return;
+                    if (e.target === handle) return;
+                    e.stopPropagation();
+                    const imgRect = modalBlurredImg.getBoundingClientRect();
+                    if (imgRect.width <= 0 || imgRect.height <= 0) return;
+                    dragBoxState = {
+                        regionId: reg.id,
+                        mode: 'move',
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
+                        startNorm: [...nb],
+                        curNorm: [...nb],
+                        boxEl,
+                        imgRect,
+                        moved: false,
+                    };
+                    boxEl.setPointerCapture(e.pointerId);
+                });
+
+                boxEl.addEventListener('pointermove', (e) => {
+                    if (!dragBoxState || dragBoxState.regionId !== reg.id) return;
+                    const dxPx = e.clientX - dragBoxState.startClientX;
+                    const dyPx = e.clientY - dragBoxState.startClientY;
+                    if (Math.hypot(dxPx, dyPx) > 3) {
+                        dragBoxState.moved = true;
+                    }
+                    const dxN = dxPx / dragBoxState.imgRect.width;
+                    const dyN = dyPx / dragBoxState.imgRect.height;
+                    const [sx1, sy1, sx2, sy2] = dragBoxState.startNorm;
+                    if (dragBoxState.mode === 'move') {
+                        const w = sx2 - sx1;
+                        const h = sy2 - sy1;
+                        const nx1 = Math.max(0, Math.min(1 - w, sx1 + dxN));
+                        const ny1 = Math.max(0, Math.min(1 - h, sy1 + dyN));
+                        dragBoxState.curNorm = clampNormBox(nx1, ny1, nx1 + w, ny1 + h);
+                    } else {
+                        dragBoxState.curNorm = clampNormBox(sx1, sy1, sx2 + dxN, sy2 + dyN);
+                    }
+                    applyBoxStyle(dragBoxState.boxEl, dragBoxState.curNorm);
+                });
+
+                const finishBoxDrag = () => {
+                    if (!dragBoxState || dragBoxState.regionId !== reg.id) return;
+                    const state = dragBoxState;
+                    dragBoxState = null;
+                    if (state.moved && currentId && onRegionAction) {
+                        selectedRegionId = reg.id;
+                        onRegionAction(currentId, {
+                            action: 'update_box',
+                            region_id: reg.id,
+                            norm_box: state.curNorm,
+                        });
+                    } else {
+                        selectRegion(reg.id);
+                    }
+                };
+
+                boxEl.addEventListener('pointerup', finishBoxDrag);
+                boxEl.addEventListener('pointercancel', () => {
+                    if (!dragBoxState || dragBoxState.regionId !== reg.id) return;
+                    applyBoxStyle(boxEl, dragBoxState.startNorm);
+                    dragBoxState = null;
+                });
+
+                regionOverlay.appendChild(boxEl);
+            }
+
+            // 2. Sidebar list item (checkbox toggle, focus/select, delete)
+            const row = document.createElement('div');
+            row.className = 'region-list-item';
             if (reg.kind === 'pelvis_ellipse' || reg.kind === 'chest_span') {
-                boxEl.classList.add('kind-safety');
+                row.classList.add('kind-safety');
             } else if (reg.kind === 'manual') {
-                boxEl.classList.add('kind-manual');
+                row.classList.add('kind-manual');
             }
             if (reg.disabled) {
-                boxEl.classList.add('disabled');
+                row.classList.add('is-disabled');
             }
-            boxEl.dataset.regionId = reg.id;
-            boxEl.style.left = `${(nx1 * 100).toFixed(3)}%`;
-            boxEl.style.top = `${(ny1 * 100).toFixed(3)}%`;
-            boxEl.style.width = `${(Math.max(0.005, nx2 - nx1) * 100).toFixed(3)}%`;
-            boxEl.style.height = `${(Math.max(0.005, ny2 - ny1) * 100).toFixed(3)}%`;
-            boxEl.title = reg.kind === 'manual'
-                ? 'Click to remove manual blur box'
-                : (reg.disabled ? 'Click to restore blur' : 'Click to ignore this box');
+            if (isSelected) {
+                row.classList.add('is-selected');
+            }
+            row.dataset.regionId = reg.id;
 
-            const tag = document.createElement('span');
-            tag.className = 'region-tag';
-            tag.textContent = formatLabel(reg);
-            boxEl.appendChild(tag);
+            const toggleLabel = document.createElement('label');
+            toggleLabel.className = 'region-item-toggle';
+            toggleLabel.title = reg.disabled ? 'Check to enable blur' : 'Uncheck to disable blur';
 
-            boxEl.addEventListener('click', (e) => {
-                if (addBoxMode) return;
-                e.stopPropagation();
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.className = 'region-item-checkbox';
+            checkbox.checked = !reg.disabled;
+            checkbox.setAttribute('aria-label', `Toggle ${formatLabel(reg)}`);
+            checkbox.addEventListener('change', () => {
+                selectedRegionId = reg.id;
                 if (currentId && onRegionAction) {
                     onRegionAction(currentId, { action: 'toggle', region_id: reg.id });
                 }
             });
+            toggleLabel.appendChild(checkbox);
 
-            regionOverlay.appendChild(boxEl);
+            const focusBtn = document.createElement('button');
+            focusBtn.type = 'button';
+            focusBtn.className = 'region-item-focus';
+            focusBtn.addEventListener('click', () => selectRegion(reg.id));
+
+            const titleLine = document.createElement('span');
+            titleLine.className = 'region-item-title';
+            const dot = document.createElement('span');
+            dot.className = 'region-dot';
+            const nameSpan = document.createElement('span');
+            nameSpan.textContent = formatLabel(reg);
+            titleLine.append(dot, nameSpan);
+
+            const metaLine = document.createElement('span');
+            metaLine.className = 'region-item-meta';
+            if (Array.isArray(reg.box) && reg.box.length === 4) {
+                const [bx1, by1, bx2, by2] = reg.box;
+                const bw = Math.max(0, bx2 - bx1);
+                const bh = Math.max(0, by2 - by1);
+                metaLine.textContent = reg.disabled
+                    ? `Disabled · ${bw}×${bh} px`
+                    : `${bw}×${bh} px · (${bx1}, ${by1})`;
+            } else {
+                metaLine.textContent = reg.disabled ? 'Disabled' : 'Active';
+            }
+            focusBtn.append(titleLine, metaLine);
+
+            const deleteBtn = document.createElement('button');
+            deleteBtn.type = 'button';
+            deleteBtn.className = 'region-item-delete';
+            deleteBtn.title = 'Delete this box';
+            deleteBtn.setAttribute('aria-label', `Delete ${formatLabel(reg)}`);
+            deleteBtn.textContent = '✕';
+            deleteBtn.addEventListener('click', () => {
+                if (selectedRegionId === reg.id) selectedRegionId = null;
+                if (currentId && onRegionAction) {
+                    onRegionAction(currentId, { action: 'delete', region_id: reg.id });
+                }
+            });
+
+            row.append(toggleLabel, focusBtn, deleteBtn);
+            regionsListEl.appendChild(row);
         }
 
+        if (regions.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'regions-empty';
+            empty.textContent = 'No blur boxes on this photo. Click "+ Create box" to draw one manually.';
+            regionsListEl.appendChild(empty);
+        }
+
+        const activeCount = regions.filter((r) => !r.disabled).length;
+        sidebarCountEl.textContent = `${activeCount}/${regions.length}`;
         btnResetRegions.hidden = !hasEdits;
+        btnSidebarReset.hidden = !hasEdits;
         regionOverlay.hidden = !showBoxes;
+
+        if (selectedRegion && Array.isArray(selectedRegion.norm_box)) {
+            sidebarNudgeEl.hidden = false;
+            sidebarNudgeTitleEl.textContent = `Adjust: ${formatLabel(selectedRegion)}`;
+        } else {
+            sidebarNudgeEl.hidden = true;
+        }
     }
 
     function renderBadges(rec) {
@@ -194,7 +428,7 @@ export function createReviewModal({
         filenameEl.textContent = rec.filename;
         counterEl.textContent = `${idx + 1} / ${list.length}`;
         renderBadges(rec);
-        renderOverlay(rec);
+        renderRegions(rec);
 
         modalOrigImg.src = rec.orig_url;
         modalBlurredImg.src = rec.blurred_url;
@@ -212,6 +446,7 @@ export function createReviewModal({
 
     function open(imageId) {
         currentId = imageId;
+        selectedRegionId = null;
         setSplit(50);
         setViewMode(viewMode);
         setShowBoxes(showBoxes);
@@ -235,6 +470,7 @@ export function createReviewModal({
         if (idx === -1) return;
         const nextIdx = (idx + delta + list.length) % list.length;
         currentId = list[nextIdx].id;
+        selectedRegionId = null;
         renderCurrent();
     }
 
@@ -248,11 +484,67 @@ export function createReviewModal({
     btnSlider.addEventListener('click', () => setViewMode('slider'));
     btnToggleBoxes.addEventListener('click', () => setShowBoxes(!showBoxes));
     btnAddBoxMode.addEventListener('click', () => setAddBoxMode(!addBoxMode));
-    btnResetRegions.addEventListener('click', () => {
+    btnSidebarAddBox.addEventListener('click', () => setAddBoxMode(!addBoxMode));
+
+    function triggerResetRegions() {
+        selectedRegionId = null;
         if (currentId && onRegionAction) {
             onRegionAction(currentId, { action: 'reset_regions' });
         }
-    });
+    }
+
+    btnResetRegions.addEventListener('click', triggerResetRegions);
+    btnSidebarReset.addEventListener('click', triggerResetRegions);
+
+    for (const nudgeBtn of sidebarNudgeEl.querySelectorAll('[data-nudge]')) {
+        nudgeBtn.addEventListener('click', () => {
+            if (!currentId || !selectedRegionId || !onRegionAction) return;
+            const list = getImages();
+            const rec = list.find((item) => item.id === currentId);
+            const reg = rec?.regions?.find((r) => r.id === selectedRegionId);
+            if (!reg || !Array.isArray(reg.norm_box)) return;
+            let [nx1, ny1, nx2, ny2] = reg.norm_box;
+            const stepAmt = 0.025;
+            const dir = nudgeBtn.dataset.nudge;
+            if (dir === 'left') {
+                const shift = Math.min(nx1, stepAmt);
+                nx1 -= shift;
+                nx2 -= shift;
+            } else if (dir === 'right') {
+                const shift = Math.min(1 - nx2, stepAmt);
+                nx1 += shift;
+                nx2 += shift;
+            } else if (dir === 'up') {
+                const shift = Math.min(ny1, stepAmt);
+                ny1 -= shift;
+                ny2 -= shift;
+            } else if (dir === 'down') {
+                const shift = Math.min(1 - ny2, stepAmt);
+                ny1 += shift;
+                ny2 += shift;
+            } else if (dir === 'grow') {
+                nx1 -= stepAmt * 0.5;
+                ny1 -= stepAmt * 0.5;
+                nx2 += stepAmt * 0.5;
+                ny2 += stepAmt * 0.5;
+            } else if (dir === 'shrink') {
+                if (nx2 - nx1 > 0.04) {
+                    nx1 += stepAmt * 0.5;
+                    nx2 -= stepAmt * 0.5;
+                }
+                if (ny2 - ny1 > 0.04) {
+                    ny1 += stepAmt * 0.5;
+                    ny2 -= stepAmt * 0.5;
+                }
+            }
+            const nextNorm = clampNormBox(nx1, ny1, nx2, ny2);
+            onRegionAction(currentId, {
+                action: 'update_box',
+                region_id: selectedRegionId,
+                norm_box: nextNorm,
+            });
+        });
+    }
     btnPrev.addEventListener('click', () => step(-1));
     btnNext.addEventListener('click', () => step(1));
     btnClose.addEventListener('click', close);
@@ -296,7 +588,7 @@ export function createReviewModal({
         drawRect.style.height = `${(h * 100).toFixed(2)}%`;
     });
 
-    function finishDrawBox() {
+    async function finishDrawBox() {
         if (!drawingBox) return;
         const x1 = Math.min(drawingBox.startX, drawingBox.curX);
         const y1 = Math.min(drawingBox.startY, drawingBox.curY);
@@ -305,7 +597,16 @@ export function createReviewModal({
         drawingBox = null;
         drawRect.hidden = true;
         if (x2 - x1 >= 0.01 && y2 - y1 >= 0.01 && currentId && onRegionAction) {
-            onRegionAction(currentId, { action: 'add_manual', norm_box: [x1, y1, x2, y2] });
+            setAddBoxMode(false);
+            const updated = await onRegionAction(currentId, {
+                action: 'add_manual',
+                norm_box: [x1, y1, x2, y2],
+            });
+            const manuals = (updated?.regions || []).filter((r) => r.kind === 'manual');
+            if (manuals.length > 0) {
+                selectedRegionId = manuals[manuals.length - 1].id;
+                renderCurrent();
+            }
         }
     }
 

@@ -328,6 +328,69 @@ def test_editable_settings_recalculate_and_exclude_male_breast(live_server):
     add_img = json.loads(raw_add)["image"]
     assert add_img["manual_count"] == 1
     assert add_img["blurred_count"] == 2
+    manual_id = [r["id"] for r in add_img["regions"] if r["kind"] == "manual"][0]
+
+    # Toggle manual box off & back on
+    st_mtog, _, raw_mtog = _request(
+        f"{url}/api/images/{rec_id}/regions",
+        method="POST",
+        body=json.dumps({"action": "toggle", "region_id": manual_id}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_mtog == 200
+    mtog_img = json.loads(raw_mtog)["image"]
+    assert mtog_img["manual_count"] == 0
+    assert any(r["id"] == manual_id and r["disabled"] is True for r in mtog_img["regions"])
+
+    _request(
+        f"{url}/api/images/{rec_id}/regions",
+        method="POST",
+        body=json.dumps({"action": "toggle", "region_id": manual_id}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+
+    # Move / resize manual box and candidate box via update_box
+    st_mv, _, raw_mv = _request(
+        f"{url}/api/images/{rec_id}/regions",
+        method="POST",
+        body=json.dumps({
+            "action": "update_box",
+            "region_id": manual_id,
+            "norm_box": [0.4, 0.4, 0.65, 0.65],
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_mv == 200
+    mv_manual = [r for r in json.loads(raw_mv)["image"]["regions"] if r["id"] == manual_id][0]
+    assert abs(mv_manual["norm_box"][0] - 0.4) < 0.01
+
+    st_del, _, raw_del = _request(
+        f"{url}/api/images/{rec_id}/regions",
+        method="POST",
+        body=json.dumps({"action": "delete", "region_id": manual_id}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_del == 200
+    del_img = json.loads(raw_del)["image"]
+    assert all(r["id"] != manual_id for r in del_img["regions"])
+
+    # Delete a detected region then reset_regions to restore everything
+    _request(
+        f"{url}/api/images/{rec_id}/regions",
+        method="POST",
+        body=json.dumps({"action": "delete", "region_id": first_region_id}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    st_rr, _, raw_rr = _request(
+        f"{url}/api/images/{rec_id}/regions",
+        method="POST",
+        body=json.dumps({"action": "reset_regions"}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_rr == 200
+    rr_img = json.loads(raw_rr)["image"]
+    assert rr_img["blurred_count"] == 2
+    assert any(r["id"] == first_region_id and r["disabled"] is False for r in rr_img["regions"])
 
     # Switch model_mode between 320n_hq and 320n_fast, and reject missing 640m
     st_fast, _, raw_fast = _request(

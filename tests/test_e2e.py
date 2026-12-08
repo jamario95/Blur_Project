@@ -72,7 +72,7 @@ def test_e2e_upload_reload_modal_sensitivity_and_save(page, live_server, tmp_pat
     page.locator(".image-card").nth(1).wait_for(state="visible", timeout=10000)
     assert page.locator(".image-card").count() == 2
 
-    # Open modal on first card and verify interactive region overlays
+    # Open modal on first card and verify interactive region overlays & sidebar box list
     page.locator(".image-card .card-thumb-wrap").first.click()
     modal = page.locator("#review-modal")
     modal.wait_for(state="visible")
@@ -80,14 +80,67 @@ def test_e2e_upload_reload_modal_sensitivity_and_save(page, live_server, tmp_pat
     assert "safety net" in page.locator("#region-count").inner_text()
     assert page.locator("#modal-badges .badge-info").is_visible()
     assert page.locator("#region-overlay .region-box").count() >= 2
+    assert page.locator("#modal-regions-sidebar").is_visible()
+    assert page.locator("#regions-list .region-list-item").count() >= 2
 
-    # Click first detected region box to ignore it -> blurred count drops from 2 to 1
-    page.locator("#region-overlay .region-box").first.click()
+    # Uncheck first region in the sidebar -> blurred count drops from 2 to 1
+    first_cb = page.locator("#regions-list .region-item-checkbox").first
+    first_cb.uncheck()
     page.wait_for_function(
         "() => document.getElementById('region-count').textContent.includes('1 of 3 regions blurred')"
     )
-    assert page.locator("#btn-reset-regions").is_visible()
-    page.locator("#btn-reset-regions").click()
+    assert page.locator("#btn-sidebar-reset").is_visible()
+    first_cb.check()
+    page.wait_for_function(
+        "() => document.getElementById('region-count').textContent.includes('2 of 3 regions blurred')"
+    )
+
+    # Create a manual box by dragging on the Blurred stage, nudge it, then delete it
+    page.locator("#btn-sidebar-add-box").click()
+    stage_box = page.locator("#modal-blurred-img").bounding_box()
+    assert stage_box is not None
+    page.mouse.move(stage_box["x"] + stage_box["width"] * 0.15, stage_box["y"] + stage_box["height"] * 0.15)
+    page.mouse.down()
+    page.mouse.move(stage_box["x"] + stage_box["width"] * 0.40, stage_box["y"] + stage_box["height"] * 0.40, steps=6)
+    page.mouse.up()
+    page.locator("#regions-list .region-list-item.kind-manual").wait_for(state="visible")
+    assert "3 of 4 regions blurred" in page.locator("#region-count").inner_text()
+
+    # Nudge the selected manual box right
+    before_meta = page.locator("#regions-list .region-list-item.kind-manual .region-item-meta").inner_text()
+    page.locator("#sidebar-nudge [data-nudge='right']").click()
+    page.wait_for_function(
+        "(prev) => { const el = document.querySelector('#regions-list .region-list-item.kind-manual .region-item-meta'); return el && el.textContent !== prev; }",
+        arg=before_meta,
+    )
+
+    # Drag the selected region box on the photo to move it
+    first_overlay_box = page.locator("#region-overlay .region-box").first.bounding_box()
+    assert first_overlay_box is not None
+    page.mouse.move(
+        first_overlay_box["x"] + first_overlay_box["width"] * 0.5,
+        first_overlay_box["y"] + first_overlay_box["height"] * 0.5,
+    )
+    page.mouse.down()
+    page.mouse.move(
+        first_overlay_box["x"] + first_overlay_box["width"] * 0.5 + 24,
+        first_overlay_box["y"] + first_overlay_box["height"] * 0.5 + 16,
+        steps=5,
+    )
+    page.mouse.up()
+    assert page.locator("#btn-sidebar-reset").is_visible()
+
+    # Delete manual box via sidebar delete button, delete first detected box, then reset
+    page.locator("#regions-list .region-list-item.kind-manual .region-item-delete").click()
+    page.wait_for_function(
+        "() => document.querySelectorAll('#regions-list .region-list-item.kind-manual').length === 0"
+    )
+    page.locator("#regions-list .region-list-item .region-item-delete").first.click()
+    page.wait_for_function(
+        "() => document.getElementById('region-count').textContent.includes('1 of 2 regions blurred')"
+    )
+    assert page.locator("#btn-sidebar-reset").is_visible()
+    page.locator("#btn-sidebar-reset").click()
     page.wait_for_function(
         "() => document.getElementById('region-count').textContent.includes('2 of 3 regions blurred')"
     )

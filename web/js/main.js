@@ -436,6 +436,7 @@ const modal = createReviewModal({
                 renderGallery();
                 modal.refresh();
             }
+            return updated;
         } catch (err) {
             showToast(err.message, { type: 'error' });
         }
