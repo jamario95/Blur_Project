@@ -29,7 +29,25 @@ def test_e2e_upload_reload_modal_sensitivity_and_save(page, live_server, tmp_pat
     img_xss = tmp_path / "<img src=x onerror=window.__xss=1>.png"
     img_xss.write_bytes(make_synthetic_image_bytes(600, 400, ".png", seed=22))
 
-    # Upload via file input ("Add images")
+    # Upload via file input ("Add images") with a brief route pause to verify loading screen
+    img_slow = tmp_path / "loading_check.jpg"
+    img_slow.write_bytes(make_synthetic_image_bytes(480, 360, ".jpg", seed=23))
+
+    def _slow_once(route):
+        import time as _t
+        _t.sleep(0.25)
+        route.continue_()
+
+    page.route("**/api/images", _slow_once, times=1)
+    page.set_input_files("#file-input", [str(img_slow)])
+    page.locator("#upload-loading-overlay").wait_for(state="visible", timeout=5000)
+    assert "photos" in page.locator("#upload-count-text").inner_text() or "photo" in page.locator("#upload-count-text").inner_text()
+    page.locator("#upload-loading-overlay").wait_for(state="hidden", timeout=10000)
+    page.locator(".image-card").first.wait_for(state="visible", timeout=10000)
+    page.locator(".image-card button", has_text="Remove").first.click()
+    page.wait_for_function("() => document.querySelectorAll('.image-card').length === 0")
+
+    # Upload main 2 images via file input ("Add images")
     page.set_input_files("#file-input", [str(img_a), str(img_xss)])
 
     # Gallery renders 2 cards, drop zone hides, and XSS did not execute
@@ -82,6 +100,17 @@ def test_e2e_upload_reload_modal_sensitivity_and_save(page, live_server, tmp_pat
     assert page.locator("#region-overlay .region-box").count() >= 2
     assert page.locator("#modal-regions-sidebar").is_visible()
     assert page.locator("#regions-list .region-list-item").count() >= 2
+
+    # Toggle blur frames OFF/ON via sidebar checkbox, header button, and 'B' key
+    assert page.locator("#region-overlay").is_visible()
+    assert page.locator("#btn-toggle-boxes").inner_text() == "Hide frames"
+    page.uncheck("#chk-show-frames")
+    assert not page.locator("#region-overlay").is_visible()
+    assert page.locator("#btn-toggle-boxes").inner_text() == "Show frames"
+    page.keyboard.press("b")
+    assert page.locator("#region-overlay").is_visible()
+    assert page.locator("#chk-show-frames").is_checked()
+    assert page.locator("#btn-toggle-boxes").inner_text() == "Hide frames"
 
     # Uncheck first region in the sidebar -> blurred count drops from 2 to 1
     first_cb = page.locator("#regions-list .region-item-checkbox").first

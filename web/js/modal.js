@@ -21,6 +21,7 @@ export function createReviewModal({
     const sidebarCountEl = document.getElementById('sidebar-regions-count');
     const btnSidebarAddBox = document.getElementById('btn-sidebar-add-box');
     const btnSidebarReset = document.getElementById('btn-sidebar-reset');
+    const chkShowFrames = document.getElementById('chk-show-frames');
     const regionsListEl = document.getElementById('regions-list');
     const sidebarNudgeEl = document.getElementById('sidebar-nudge');
     const sidebarNudgeTitleEl = document.getElementById('sidebar-nudge-title');
@@ -82,10 +83,25 @@ export function createReviewModal({
         }
     }
 
+    function updateEditHint() {
+        if (addBoxMode) {
+            editHint.textContent = '(drag on photo to draw new blur box)';
+        } else if (!showBoxes) {
+            editHint.textContent = '(frames hidden — clean blur preview)';
+        } else {
+            editHint.textContent = '(drag box to move, corner to resize)';
+        }
+    }
+
     function setShowBoxes(flag) {
         showBoxes = Boolean(flag);
         btnToggleBoxes.classList.toggle('active-toggle', showBoxes);
+        btnToggleBoxes.textContent = showBoxes ? 'Hide frames' : 'Show frames';
+        if (chkShowFrames) {
+            chkShowFrames.checked = showBoxes;
+        }
         regionOverlay.hidden = !showBoxes;
+        updateEditHint();
     }
 
     function setAddBoxMode(flag) {
@@ -96,11 +112,13 @@ export function createReviewModal({
             btnSidebarAddBox.textContent = addBoxMode ? 'Cancel draw' : '+ Create box';
         }
         blurStage.classList.toggle('drawing-mode', addBoxMode);
-        editHint.textContent = addBoxMode
-            ? '(drag on photo to draw new blur box)'
-            : '(drag box to move, corner to resize)';
         if (addBoxMode && viewMode !== 'side') {
             setViewMode('side');
+        }
+        if (addBoxMode && !showBoxes) {
+            setShowBoxes(true);
+        } else {
+            updateEditHint();
         }
     }
 
@@ -108,9 +126,6 @@ export function createReviewModal({
         selectedRegionId = regionId || null;
         if (selectedRegionId && viewMode !== 'side') {
             setViewMode('side');
-        }
-        if (selectedRegionId && !showBoxes) {
-            setShowBoxes(true);
         }
         renderCurrent();
     }
@@ -483,6 +498,12 @@ export function createReviewModal({
     btnSide.addEventListener('click', () => setViewMode('side'));
     btnSlider.addEventListener('click', () => setViewMode('slider'));
     btnToggleBoxes.addEventListener('click', () => setShowBoxes(!showBoxes));
+    if (chkShowFrames) {
+        chkShowFrames.addEventListener('change', () => {
+            setShowBoxes(chkShowFrames.checked);
+            chkShowFrames.blur();
+        });
+    }
     btnAddBoxMode.addEventListener('click', () => setAddBoxMode(!addBoxMode));
     btnSidebarAddBox.addEventListener('click', () => setAddBoxMode(!addBoxMode));
 
@@ -661,6 +682,8 @@ export function createReviewModal({
     document.addEventListener('keydown', (e) => {
         if (backdrop.hidden) return;
         const tag = (e.target && e.target.tagName) || '';
+        const inputType = (e.target && e.target.type) || '';
+        const isTextInput = tag === 'TEXTAREA' || (tag === 'INPUT' && !['checkbox', 'radio', 'range', 'button'].includes(inputType));
         const inRange = e.target === sensitivitySlider;
 
         if (e.key === 'Escape') {
@@ -670,19 +693,19 @@ export function createReviewModal({
             } else {
                 close();
             }
-        } else if (e.key === 'ArrowLeft' && !inRange) {
+        } else if (e.key === 'ArrowLeft' && !inRange && !isTextInput) {
             e.preventDefault();
             step(-1);
-        } else if (e.key === 'ArrowRight' && !inRange) {
+        } else if (e.key === 'ArrowRight' && !inRange && !isTextInput) {
             e.preventDefault();
             step(1);
-        } else if ((e.key === 'v' || e.key === 'V') && tag !== 'INPUT') {
+        } else if ((e.key === 'v' || e.key === 'V') && !isTextInput) {
             e.preventDefault();
             setViewMode(viewMode === 'side' ? 'slider' : 'side');
-        } else if ((e.key === 'b' || e.key === 'B') && tag !== 'INPUT') {
+        } else if ((e.key === 'b' || e.key === 'B') && !isTextInput) {
             e.preventDefault();
             setShowBoxes(!showBoxes);
-        } else if ((e.key === 's' || e.key === 'S') && tag !== 'INPUT') {
+        } else if ((e.key === 's' || e.key === 'S') && !isTextInput) {
             e.preventDefault();
             if (currentId) onSaveSingle(currentId);
         }

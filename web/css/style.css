@@ -855,6 +855,28 @@ html, body {
     flex-wrap: wrap;
 }
 
+.sidebar-frames-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    cursor: pointer;
+    user-select: none;
+}
+
+.sidebar-frames-toggle input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    accent-color: var(--primary);
+    cursor: pointer;
+}
+
 .sidebar-hint {
     margin: 0;
     padding: 8px 12px;
@@ -1384,6 +1406,99 @@ html, body {
 
 .toast.toast-error {
     border-left-color: var(--danger);
+}
+
+/* Upload & local AI processing loading screen */
+.upload-loading-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 65;
+    background: rgba(2, 6, 23, 0.72);
+    backdrop-filter: blur(4px);
+    display: grid;
+    place-items: center;
+    padding: 20px;
+}
+
+.upload-loading-overlay[hidden] {
+    display: none;
+}
+
+.loading-card {
+    width: min(480px, 100%);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    padding: 20px 22px;
+    box-shadow: var(--shadow-lg);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.loading-header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.loading-header h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+}
+
+.loading-status {
+    margin: 3px 0 0;
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+    word-break: break-word;
+}
+
+.loading-spinner {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 3px solid var(--border-strong);
+    border-top-color: var(--primary);
+    animation: blurstudio-spin 0.8s linear infinite;
+}
+
+@keyframes blurstudio-spin {
+    to { transform: rotate(360deg); }
+}
+
+.loading-progress-track {
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+}
+
+.loading-progress-fill {
+    width: 0%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--primary), #6366f1);
+    transition: width 0.16s ease;
+}
+
+.loading-metrics {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+.loading-actions {
+    display: flex;
+    justify-content: flex-end;
 }
 
 @media (max-width: 960px) {

@@ -22,6 +22,15 @@ const modelStatusPill = document.getElementById('model-status-pill');
 const modelStatusText = document.getElementById('model-status-text');
 const toastContainer = document.getElementById('toast-container');
 
+// Upload loading screen controls
+const uploadLoadingOverlay = document.getElementById('upload-loading-overlay');
+const uploadStatusText = document.getElementById('upload-status-text');
+const uploadProgressFill = document.getElementById('upload-progress-fill');
+const uploadCountText = document.getElementById('upload-count-text');
+const uploadPctText = document.getElementById('upload-pct-text');
+const uploadEtaText = document.getElementById('upload-eta-text');
+const btnCancelUpload = document.getElementById('btn-cancel-upload');
+
 // Settings controls
 const settingsBody = document.getElementById('settings-body');
 const btnToggleSettings = document.getElementById('btn-toggle-settings');
@@ -48,6 +57,8 @@ let dragCounter = 0;
 let model640Available = false;
 let poseAvailable = false;
 let segAvailable = false;
+let activeUploadController = null;
+let uploadCancelRequested = false;
 
 function sensitivityToThreshold(pct) {
     const clamped = Math.max(0, Math.min(100, Number(pct)));
@@ -332,34 +343,93 @@ function renderGallery() {
     updateButtons();
 }
 
-function buildUploadBatches(files, maxBatchBytes = 128 * 1024 * 1024) {
-    const batches = [];
-    let current = [];
-    let currentBytes = 0;
-    for (const file of files) {
-        const size = file.size || 0;
-        if (current.length > 0 && currentBytes + size > maxBatchBytes) {
-            batches.push(current);
-            current = [];
-            currentBytes = 0;
-        }
-        current.push(file);
-        currentBytes += size;
+function formatEta(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return 'Estimating time…';
+    if (seconds < 1.5) return 'Almost done…';
+    const total = Math.ceil(seconds);
+    if (total < 60) return `~${total}s remaining`;
+    const mins = Math.floor(total / 60);
+    const secs = total % 60;
+    return `~${mins}m ${secs}s remaining`;
+}
+
+function setUploadProgressUi({ status, doneCount, totalCount, fraction, elapsedSec }) {
+    const pct = Math.max(0, Math.min(100, Math.round(fraction * 100)));
+    uploadStatusText.textContent = status;
+    uploadProgressFill.style.width = `${pct}%`;
+    uploadCountText.textContent = `${doneCount} / ${totalCount} ${totalCount === 1 ? 'photo' : 'photos'}`;
+    uploadPctText.textContent = `${pct}%`;
+    if (fraction >= 0.04 && elapsedSec >= 0.6 && fraction < 1.0) {
+        const remaining = (elapsedSec * (1.0 - fraction)) / fraction;
+        uploadEtaText.textContent = formatEta(remaining);
+    } else if (fraction >= 1.0) {
+        uploadEtaText.textContent = 'Complete';
+    } else {
+        uploadEtaText.textContent = 'Estimating time…';
     }
-    if (current.length > 0) {
-        batches.push(current);
-    }
-    return batches;
 }
 
 async function handleFiles(fileList) {
     const files = Array.from(fileList || []);
-    if (files.length === 0) return;
-    showToast(`Processing ${files.length} ${files.length === 1 ? 'photo' : 'photos'} locally...`);
+    if (files.length === 0 || activeUploadController) return;
+
+    const weights = files.map((f) => Math.max(1024, Number(f.size || 0)));
+    const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+    let doneWeight = 0;
     let processedCount = 0;
+    let cancelled = false;
+    const startedAt = performance.now();
+
+    uploadCancelRequested = false;
+    activeUploadController = new AbortController();
+    uploadLoadingOverlay.hidden = false;
+    btnAddImages.disabled = true;
+    btnAddMore.disabled = true;
+
+    setUploadProgressUi({
+        status: `Uploading ${files[0].name}…`,
+        doneCount: 0,
+        totalCount: files.length,
+        fraction: 0,
+        elapsedSec: 0,
+    });
+
     try {
-        for (const batch of buildUploadBatches(files)) {
-            const res = await api.uploadFiles(batch);
+        for (let i = 0; i < files.length; i += 1) {
+            if (uploadCancelRequested) {
+                cancelled = true;
+                break;
+            }
+            const file = files[i];
+            const weight = weights[i];
+            const elapsedSec = (performance.now() - startedAt) / 1000;
+            setUploadProgressUi({
+                status: `Uploading ${i + 1} of ${files.length}: ${file.name}…`,
+                doneCount: i,
+                totalCount: files.length,
+                fraction: doneWeight / totalWeight,
+                elapsedSec,
+            });
+
+            const res = await api.uploadFiles([file], {
+                signal: activeUploadController.signal,
+                onProgress: ({ ratio }) => {
+                    const nowElapsed = (performance.now() - startedAt) / 1000;
+                    const frac = (doneWeight + weight * Math.min(1, ratio) * 0.35) / totalWeight;
+                    const phaseMsg = ratio >= 0.99
+                        ? `Detecting & blurring locally: ${file.name}…`
+                        : `Uploading ${file.name} (${Math.round(ratio * 100)}%)…`;
+                    setUploadProgressUi({
+                        status: phaseMsg,
+                        doneCount: i,
+                        totalCount: files.length,
+                        fraction: frac,
+                        elapsedSec: nowElapsed,
+                    });
+                },
+            });
+
+            doneWeight += weight;
             if (Array.isArray(res.images) && res.images.length > 0) {
                 images.push(...res.images);
                 processedCount += res.images.length;
@@ -370,16 +440,43 @@ async function handleFiles(fileList) {
                     showToast(`${err.filename}: ${err.error}`, { type: 'error' });
                 }
             }
+
+            setUploadProgressUi({
+                status: i + 1 === files.length ? 'Finalizing…' : `Completed ${file.name}`,
+                doneCount: i + 1,
+                totalCount: files.length,
+                fraction: doneWeight / totalWeight,
+                elapsedSec: (performance.now() - startedAt) / 1000,
+            });
         }
-        if (processedCount > 0) {
+
+        if (cancelled) {
+            showToast(`Upload cancelled (${processedCount} ${processedCount === 1 ? 'photo' : 'photos'} processed).`);
+        } else if (processedCount > 0) {
             showToast(`Processed ${processedCount} ${processedCount === 1 ? 'photo' : 'photos'}.`, { type: 'success' });
         }
     } catch (err) {
-        showToast(err.message, { type: 'error' });
+        if (err && err.name === 'AbortError') {
+            showToast(`Upload cancelled (${processedCount} ${processedCount === 1 ? 'photo' : 'photos'} processed).`);
+        } else {
+            showToast(err.message, { type: 'error' });
+        }
     } finally {
+        activeUploadController = null;
+        uploadCancelRequested = false;
+        uploadLoadingOverlay.hidden = true;
+        btnAddImages.disabled = false;
+        btnAddMore.disabled = false;
         fileInput.value = '';
     }
 }
+
+btnCancelUpload.addEventListener('click', () => {
+    uploadCancelRequested = true;
+    if (activeUploadController) {
+        activeUploadController.abort();
+    }
+});
 
 async function handleRemove(imageId) {
     try {

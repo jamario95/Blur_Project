@@ -163,6 +163,30 @@
         <div class="drag-overlay-box">Drop photos to process locally</div>
     </div>
 
+    <!-- Upload & local AI processing loading screen -->
+    <div class="upload-loading-overlay" id="upload-loading-overlay" hidden role="status" aria-live="polite" aria-label="Uploading and processing photos">
+        <div class="loading-card">
+            <div class="loading-header">
+                <div class="loading-spinner" aria-hidden="true"></div>
+                <div>
+                    <h2 id="upload-title-text">Uploading &amp; processing photos locally…</h2>
+                    <p class="loading-status" id="upload-status-text">Preparing files…</p>
+                </div>
+            </div>
+            <div class="loading-progress-track" aria-hidden="true">
+                <div class="loading-progress-fill" id="upload-progress-fill"></div>
+            </div>
+            <div class="loading-metrics">
+                <span id="upload-count-text">0 / 0 photos</span>
+                <span id="upload-pct-text">0%</span>
+                <span id="upload-eta-text">Estimating time…</span>
+            </div>
+            <div class="loading-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-upload">Cancel remaining</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Full-screen comparison modal -->
     <div class="modal-backdrop" id="review-modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-filename">
         <div class="modal-dialog">
@@ -177,7 +201,7 @@
                         <button type="button" class="toggle-btn active" id="btn-view-side" data-mode="side">Side-by-side</button>
                         <button type="button" class="toggle-btn" id="btn-view-slider" data-mode="slider">Compare slider</button>
                     </div>
-                    <button type="button" class="btn btn-secondary btn-sm active-toggle" id="btn-toggle-boxes" title="Show/hide clickable region boxes (B)">Boxes</button>
+                    <button type="button" class="btn btn-secondary btn-sm active-toggle" id="btn-toggle-boxes" title="Show/hide blur frames on photo (B)">Hide frames</button>
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-add-box-mode" title="Drag on Blurred photo to add manual blur box">+ Add box</button>
                     <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-regions" hidden title="Reset manual edits for this photo">Reset edits</button>
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-modal-prev" title="Previous (Left arrow)">←</button>
@@ -234,6 +258,10 @@
                             <button type="button" class="btn btn-secondary btn-sm" id="btn-sidebar-add-box" title="Drag on Blurred photo to create a new box">+ Create box</button>
                             <button type="button" class="btn btn-ghost btn-sm" id="btn-sidebar-reset" hidden title="Reset all box edits on this photo">Reset</button>
                         </div>
+                        <label class="sidebar-frames-toggle">
+                            <input type="checkbox" id="chk-show-frames" checked>
+                            <span>Show blur frames on photo</span>
+                        </label>
                     </div>
                     <p class="sidebar-hint">Check/uncheck to toggle, ✕ to delete, drag on photo or use controls below to move &amp; resize.</p>
                     <div class="regions-list" id="regions-list"></div>
@@ -263,6 +291,7 @@
                 <div class="shortcuts-hint">
                     <span>←/→ Navigate</span>
                     <span>V Mode</span>
+                    <span>B Frames</span>
                     <span>S Save</span>
                     <span>Esc Close</span>
                 </div>

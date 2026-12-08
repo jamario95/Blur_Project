@@ -50,14 +50,51 @@ export function getImages() {
     return requestJson('/api/images');
 }
 
-export function uploadFiles(fileList) {
+export function uploadFiles(fileList, { onProgress = null, signal = null } = {}) {
     const form = new FormData();
     for (const file of fileList) {
         form.append('files', file, file.name);
     }
-    return requestJson('/api/images', {
-        method: 'POST',
-        body: form,
+
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/images');
+        xhr.setRequestHeader('X-BlurStudio-Token', getCsrfToken());
+
+        if (signal) {
+            if (signal.aborted) {
+                reject(new DOMException('Upload cancelled', 'AbortError'));
+                return;
+            }
+            signal.addEventListener('abort', () => xhr.abort(), { once: true });
+        }
+
+        xhr.upload.onprogress = (e) => {
+            if (onProgress && e.lengthComputable && e.total > 0) {
+                onProgress({ loaded: e.loaded, total: e.total, ratio: Math.min(1, e.loaded / e.total) });
+            }
+        };
+
+        xhr.onload = () => {
+            let data = {};
+            try {
+                data = JSON.parse(xhr.responseText || '{}');
+            } catch {
+                data = {};
+            }
+            if (xhr.status >= 200 && xhr.status < 300) {
+                resolve(data);
+            } else {
+                const err = new Error(data.error || `Request failed (${xhr.status})`);
+                err.status = xhr.status;
+                err.data = data;
+                reject(err);
+            }
+        };
+
+        xhr.onerror = () => reject(new Error('Network error while uploading image'));
+        xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));
+        xhr.send(form);
     });
 }
 

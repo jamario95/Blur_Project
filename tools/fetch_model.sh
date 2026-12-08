@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 DEST_DIR="${1:-models}"
 NUDE_FILE="$DEST_DIR/320n.onnx"
+NUDE_640_FILE="$DEST_DIR/640m.onnx"
 POSE_FILE="$DEST_DIR/yolov8n-pose.onnx"
 SEG_FILE="$DEST_DIR/yolov8n-seg.onnx"
 
@@ -74,5 +75,16 @@ else
     if [ -f "$TMP_POSE/yolov8n-seg.onnx" ]; then
         mv "$TMP_POSE/yolov8n-seg.onnx" "$SEG_FILE"
         echo "Exported -> $SEG_FILE ($(stat -f%z "$SEG_FILE") bytes)"
+    fi
+fi
+
+if [ -f "$NUDE_640_FILE" ] && [ -s "$NUDE_640_FILE" ]; then
+    echo "Model already present: $NUDE_640_FILE"
+else
+    echo "Attempting to download optional 640m.onnx..."
+    if command -v curl >/dev/null 2>&1; then
+        curl -fSL -m 120 -o "$NUDE_640_FILE" "https://huggingface.co/zhangsongbo365/nudenet_onnx/resolve/main/640m.onnx" \
+            || curl -fSL -m 120 -o "$NUDE_640_FILE" "https://huggingface.co/spaces/xxparthparekhxx/NudeNet-FastAPI/resolve/main/640m.onnx" \
+            || { rm -f "$NUDE_640_FILE"; echo "Warning: could not fetch 640m.onnx (optional)."; }
     fi
 fi

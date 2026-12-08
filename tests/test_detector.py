@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from config import DEFAULT_THRESHOLD, MODEL_PATH, THRESHOLD_MAX, THRESHOLD_MIN
+from config import DEFAULT_THRESHOLD, MODEL_640_PATH, MODEL_PATH, THRESHOLD_MAX, THRESHOLD_MIN
 from detector import NudeNetDetector
 from service import clamp_threshold, sensitivity_to_threshold, threshold_to_sensitivity
 
@@ -46,3 +46,12 @@ def test_real_model_inference_on_synthetic_image():
         assert set(item.keys()) == {"box", "score", "label"}
         assert len(item["box"]) == 4
         assert item["score"] >= 0.05
+
+
+@pytest.mark.skipif(not Path(MODEL_640_PATH).is_file(), reason="NudeNet 640m.onnx model not present")
+def test_real_640m_model_inference_on_synthetic_image():
+    det = NudeNetDetector(model_path=MODEL_640_PATH, input_size=640)
+    assert det.available is True
+    img = np.full((640, 640, 3), 128, dtype=np.uint8)
+    results = det.detect(img)
+    assert isinstance(results, list)

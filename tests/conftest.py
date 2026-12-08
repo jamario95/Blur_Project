@@ -95,6 +95,11 @@ def make_synthetic_image_bytes(width=640, height=480, ext=".jpg", seed=1):
     return buf.tobytes()
 
 
+class _Missing640:
+    available = False
+    error = "640m.onnx disabled in isolated stub test server"
+
+
 @pytest.fixture
 def live_server():
     """Start an isolated Blur Studio HTTP server with deterministic stubs on a free port."""
@@ -102,6 +107,7 @@ def live_server():
         detector=FakeDetector(),
         pose_detector=FakePoseDetector(),
         segmenter=FakeSegmenter(),
+        detector_640=_Missing640(),
     )
     httpd = create_server(host="127.0.0.1", port=0, session=session)
     port = httpd.server_address[1]
