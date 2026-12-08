@@ -72,13 +72,25 @@ def test_e2e_upload_reload_modal_sensitivity_and_save(page, live_server, tmp_pat
     page.locator(".image-card").nth(1).wait_for(state="visible", timeout=10000)
     assert page.locator(".image-card").count() == 2
 
-    # Open modal on first card
+    # Open modal on first card and verify interactive region overlays
     page.locator(".image-card .card-thumb-wrap").first.click()
     modal = page.locator("#review-modal")
     modal.wait_for(state="visible")
     assert "2 of 3 regions blurred" in page.locator("#region-count").inner_text()
     assert "safety net" in page.locator("#region-count").inner_text()
     assert page.locator("#modal-badges .badge-info").is_visible()
+    assert page.locator("#region-overlay .region-box").count() >= 2
+
+    # Click first detected region box to ignore it -> blurred count drops from 2 to 1
+    page.locator("#region-overlay .region-box").first.click()
+    page.wait_for_function(
+        "() => document.getElementById('region-count').textContent.includes('1 of 3 regions blurred')"
+    )
+    assert page.locator("#btn-reset-regions").is_visible()
+    page.locator("#btn-reset-regions").click()
+    page.wait_for_function(
+        "() => document.getElementById('region-count').textContent.includes('2 of 3 regions blurred')"
+    )
 
     # Toggle view mode with 'V' key: side-by-side -> slider -> side-by-side
     assert page.locator("#view-side-container").is_visible()

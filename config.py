@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "Blur Studio"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 MIN_MACOS = "13.0"
 
 if getattr(sys, "frozen", False):
@@ -34,13 +34,29 @@ def resolve_model_path():
     return _resolve_asset("BLURSTUDIO_MODEL_PATH", "models/320n.onnx", "320n.onnx")
 
 
+def resolve_model_640_path():
+    """Return the path to an optional NudeNet 640m.onnx model file."""
+    return _resolve_asset("BLURSTUDIO_MODEL_640_PATH", "models/640m.onnx", "640m.onnx")
+
+
 def resolve_pose_model_path():
     """Return the path to the YOLOv8n-pose ONNX model file."""
     return _resolve_asset("BLURSTUDIO_POSE_MODEL_PATH", "models/yolov8n-pose.onnx", "yolov8n-pose.onnx")
 
 
+def resolve_seg_model_path():
+    """Return the path to the YOLOv8n-seg ONNX model file."""
+    return _resolve_asset("BLURSTUDIO_SEG_MODEL_PATH", "models/yolov8n-seg.onnx", "yolov8n-seg.onnx")
+
+
 MODEL_PATH = resolve_model_path()
+MODEL_640_PATH = resolve_model_640_path()
 POSE_MODEL_PATH = resolve_pose_model_path()
+SEG_MODEL_PATH = resolve_seg_model_path()
+
+# Model modes available in UI
+MODEL_MODES = ("320n_hq", "320n_fast", "640m")
+DEFAULT_MODEL_MODE = "640m" if MODEL_640_PATH.is_file() else "320n_hq"
 
 # Port 5060/5061 are blocked by Chrome (ERR_UNSAFE_PORT); use 5071 with free-port fallback.
 SERVER_CONFIG = {
@@ -53,7 +69,7 @@ SERVER_CONFIG = {
 # Supported image extensions (V1)
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp"}
 
-# NudeNet 320n detection parameters
+# NudeNet detection parameters
 TARGET_CLASSES = (
     "BUTTOCKS_EXPOSED",
     "FEMALE_BREAST_EXPOSED",
@@ -75,11 +91,18 @@ TILE_MIN_DIM = 640
 TILE_WINDOW_FRACTION = 0.60
 TTA_FLIP = True
 
-# Lightweight ONNX pose estimation parameters (YOLOv8n-pose)
+# Two-stage person crop parameters
+PERSON_CROP_MARGIN = 0.15
+PERSON_CROP_MIN_PX = 48
+PERSON_CROP_MAX_AREA_FRAC = 0.60
+
+# Lightweight ONNX pose & segmentation parameters
 POSE_CONF = 0.25
 POSE_NMS_IOU = 0.60
 POSE_KP_CONF = 0.30
 POSE_TILE_MIN_DIM = 1600
+SEG_CONF = 0.30
+SEG_NMS_IOU = 0.55
 
 # Pelvis safety-net ellipse geometry (fractions of person scale S)
 ELLIPSE_SEMI_PERP = 0.13

@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 
 from blur import apply_blur
-from config import POSE_MODEL_PATH
-from detector import NUDENET_CLASSES, TARGET_CLASS_SET, NudeNetDetector, PoseDetector
-from geometry import chest_span_ellipse, filter_active_detections, pelvis_ellipse, plan_safety_regions
+from config import POSE_MODEL_PATH, SEG_MODEL_PATH
+from detector import NUDENET_CLASSES, TARGET_CLASS_SET, NudeNetDetector, PersonSegmenter, PoseDetector
+from geometry import chest_span_ellipse, filter_active_detections, is_limb_false_positive, pelvis_ellipse, plan_safety_regions
 
 pytestmark = pytest.mark.unit
 
@@ -228,3 +228,64 @@ def test_male_breast_never_in_target_classes_and_suppresses_false_female_breast(
     # Also even if someone passes MALE_BREAST_EXPOSED into enabled_classes, it is strictly rejected
     mb = {"box": [155, 165, 195, 205], "score": 0.95, "label": "MALE_BREAST_EXPOSED"}
     assert filter_active_detections([mb], [person], [], 0.05, settings={"enabled_classes": ["MALE_BREAST_EXPOSED"]}) == []
+
+
+def test_limb_false_positive_filter_suppresses_elbow_and_knee_hits():
+    kpts = np.zeros((17, 3), dtype=np.float32)
+    kpts[5] = [340, 220, 0.9]   # LSH
+    kpts[6] = [460, 220, 0.9]   # RSH
+    kpts[7] = [200, 320, 0.9]   # LELB (far out from chest)
+    kpts[9] = [180, 420, 0.9]   # LWRI
+    kpts[11] = [360, 480, 0.9]  # LHIP
+    kpts[12] = [440, 480, 0.9]  # RHIP
+    kpts[13] = [360, 700, 0.9]  # LKNEE
+    person = {"box": [150, 100, 500, 880], "score": 0.9, "kpts": kpts.tolist()}
+
+    elbow_breast = {"box": [180, 300, 225, 345], "score": 0.32, "label": "FEMALE_BREAST_EXPOSED"}
+    knee_butt = {"box": [340, 680, 385, 725], "score": 0.28, "label": "BUTTOCKS_EXPOSED"}
+    real_hip_butt = {"box": [350, 460, 410, 520], "score": 0.32, "label": "BUTTOCKS_EXPOSED"}
+
+    assert is_limb_false_positive(elbow_breast, person) is True
+    assert is_limb_false_positive(knee_butt, person) is True
+    assert is_limb_false_positive(real_hip_butt, person) is False
+
+    kept = filter_active_detections(
+        [elbow_breast, knee_butt, real_hip_butt],
+        [person],
+        [],
+        0.20,
+        settings={"suppress_limb_fp": True},
+    )
+    assert kept == [real_hip_butt]
+
+
+def test_person_mask_clips_auto_blur_while_manual_boxes_remain_unclipped():
+    img = _checkerboard(400, 400)
+    person_mask = np.zeros((400, 400), dtype=np.uint8)
+    # Person occupies x in [120..280]
+    person_mask[40:360, 120:280] = 255
+
+    # Detection centered inside person at x=[120..220] extends right/left when blurred
+    auto_det = {"box": [125, 150, 185, 220], "score": 0.8, "label": "BUTTOCKS_EXPOSED"}
+    # Manual box drawn far outside person silhouette at x=[20..70]
+    manual_box = {"box": [20, 20, 70, 70]}
+
+    out = apply_blur(img, [auto_det], person_mask=person_mask, manual_boxes=[manual_box])
+    # Far outside mask on right (x=340..390) untouched
+    assert np.array_equal(out[150:220, 340:390], img[150:220, 340:390])
+    # Manual box blurred despite being outside person_mask
+    assert not np.array_equal(out[30:60, 30:60], img[30:60, 30:60])
+
+
+def test_person_segmenter_missing_model_degrades_gracefully(tmp_path):
+    seg = PersonSegmenter(model_path=tmp_path / "missing_seg.onnx")
+    assert seg.available is False
+    assert seg.segment_persons(np.zeros((640, 640, 3), dtype=np.uint8)) is None
+
+
+@pytest.mark.skipif(not Path(SEG_MODEL_PATH).is_file(), reason="YOLOv8n-seg ONNX model not present")
+def test_real_segmenter_inference_on_synthetic_image():
+    seg = PersonSegmenter(model_path=SEG_MODEL_PATH)
+    assert seg.available is True
+    mask = seg.segment_persons(np.full((640, 640, 3), 128, dtype=np.uint8))
+    assert mask is None or (mask.shape == (640, 640) and mask.dtype == np.uint8)

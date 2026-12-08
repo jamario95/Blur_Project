@@ -25,7 +25,10 @@ class FakeDetector:
     available = True
     error = None
 
-    def detect(self, img_bgr, floor_confidence=0.05):
+    def detect_with_context(self, img_bgr, floor_confidence=0.05, persons=None, person_crops=False):
+        return self.detect(img_bgr, floor_confidence=floor_confidence), []
+
+    def detect(self, img_bgr, floor_confidence=0.05, persons=None, person_crops=False):
         h, w = img_bgr.shape[:2]
         candidates = [
             {"box": [int(w * 0.10), int(h * 0.10), int(w * 0.30), int(h * 0.35)], "score": 0.55, "label": "BUTTOCKS_EXPOSED"},
@@ -47,15 +50,30 @@ class FakePoseDetector:
         kpts[0] = [w * 0.50, h * 0.14, 0.9]   # nose
         kpts[5] = [w * 0.36, h * 0.25, 0.9]   # left shoulder
         kpts[6] = [w * 0.64, h * 0.25, 0.9]   # right shoulder
+        kpts[7] = [w * 0.15, h * 0.48, 0.9]   # left elbow (far from boxes)
+        kpts[8] = [w * 0.85, h * 0.48, 0.9]   # right elbow
         kpts[11] = [w * 0.40, h * 0.52, 0.9]  # left hip
         kpts[12] = [w * 0.60, h * 0.52, 0.9]  # right hip
-        kpts[13] = [w * 0.40, h * 0.75, 0.9]  # left knee
-        kpts[14] = [w * 0.60, h * 0.75, 0.9]  # right knee
+        kpts[13] = [w * 0.40, h * 0.85, 0.9]  # left knee
+        kpts[14] = [w * 0.60, h * 0.85, 0.9]  # right knee
         return [{
             "box": [w * 0.05, h * 0.05, w * 0.95, h * 0.95],
             "score": 0.95,
             "kpts": kpts.tolist(),
         }]
+
+
+class FakeSegmenter:
+    """Deterministic person segmenter stub covering the person region."""
+
+    available = True
+    error = None
+
+    def segment_persons(self, img_bgr):
+        h, w = img_bgr.shape[:2]
+        mask = np.zeros((h, w), dtype=np.uint8)
+        mask[int(h * 0.05):int(h * 0.95), int(w * 0.05):int(w * 0.95)] = 255
+        return mask
 
 
 def make_synthetic_image_bytes(width=640, height=480, ext=".jpg", seed=1):
@@ -79,8 +97,12 @@ def make_synthetic_image_bytes(width=640, height=480, ext=".jpg", seed=1):
 
 @pytest.fixture
 def live_server():
-    """Start an isolated Blur Studio HTTP server with FakeDetector + FakePoseDetector on a free port."""
-    session = BlurSession(detector=FakeDetector(), pose_detector=FakePoseDetector())
+    """Start an isolated Blur Studio HTTP server with deterministic stubs on a free port."""
+    session = BlurSession(
+        detector=FakeDetector(),
+        pose_detector=FakePoseDetector(),
+        segmenter=FakeSegmenter(),
+    )
     httpd = create_server(host="127.0.0.1", port=0, session=session)
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)

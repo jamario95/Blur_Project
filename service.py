@@ -1,4 +1,4 @@
-"""Blur Studio — session state, editable parameters, and image processing pipeline."""
+"""Blur Studio — session state, editable parameters, model switching, and region editing."""
 
 import atexit
 import logging
@@ -11,21 +11,26 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import cv2
+
 from blur import apply_blur
 from config import (
     BLUR_EXPAND_RATIO,
     BLUR_PIXEL_BLOCKS,
     CHECK_CONFIDENCE,
+    DEFAULT_MODEL_MODE,
     DEFAULT_THRESHOLD,
     DETECTOR_FLOOR_CONFIDENCE,
     GENITAL_OK_SCORE,
     MAX_SESSION_IMAGES,
     MAX_UPLOAD_FILE_BYTES,
+    MODEL_640_PATH,
+    MODEL_MODES,
     TARGET_CLASSES,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
-from detector import NudeNetDetector, PoseDetector
+from detector import NudeNetDetector, PersonSegmenter, PoseDetector
 from geometry import (
     ALLOWED_BLUR_CLASSES,
     filter_active_detections,
@@ -51,15 +56,18 @@ FULLRES_CACHE_MAX_BYTES = 250 * 1024 * 1024
 ORDERED_ALLOWED_CLASSES = [c for c in TARGET_CLASSES if c in ALLOWED_BLUR_CLASSES]
 
 
-def default_session_settings():
+def default_session_settings(model_mode=None):
     """Return a fresh copy of the default session parameters."""
     return {
+        "model_mode": model_mode or DEFAULT_MODEL_MODE,
         "default_threshold": DEFAULT_THRESHOLD,
         "default_sensitivity": threshold_to_sensitivity(DEFAULT_THRESHOLD),
         "enabled_classes": list(ORDERED_ALLOWED_CLASSES),
         "pelvis_safety_net": True,
         "chest_span": True,
         "suppress_male_chest": True,
+        "suppress_limb_fp": True,
+        "use_person_segmentation": True,
         "genital_ok_score": GENITAL_OK_SCORE,
         "blur_expand_ratio": BLUR_EXPAND_RATIO,
         "blur_pixel_blocks": BLUR_PIXEL_BLOCKS,
@@ -106,7 +114,7 @@ class PayloadTooLargeError(ValueError):
 
 @dataclass
 class ImageRecord:
-    """In-session metadata and preview file references for one uploaded image."""
+    """In-session metadata, segmentation mask, and user region edits for one image."""
 
     id: str
     filename: str
@@ -116,9 +124,12 @@ class ImageRecord:
     orig_preview_path: Path
     blurred_preview_path: Path
     blurred_thumb_path: Path
+    person_mask_path: Path
     candidates: list = field(default_factory=list)
     context_detections: list = field(default_factory=list)
     persons: list = field(default_factory=list)
+    disabled_region_ids: set = field(default_factory=set)
+    manual_boxes: list = field(default_factory=list)
     threshold: float = DEFAULT_THRESHOLD
     revision: int = 1
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -127,41 +138,109 @@ class ImageRecord:
     def sensitivity(self):
         return threshold_to_sensitivity(self.threshold)
 
+    def _norm_box(self, box):
+        w = max(1, self.width)
+        h = max(1, self.height)
+        x1, y1, x2, y2 = box
+        return [
+            round(max(0.0, min(1.0, float(x1) / w)), 5),
+            round(max(0.0, min(1.0, float(y1) / h)), 5),
+            round(max(0.0, min(1.0, float(x2) / w)), 5),
+            round(max(0.0, min(1.0, float(y2) / h)), 5),
+        ]
+
+    def _indexed_candidates(self):
+        out = []
+        for idx, cand in enumerate(self.candidates):
+            item = dict(cand)
+            item["_cid"] = f"cand_{idx}"
+            out.append(item)
+        return out
+
     def available_candidates(self, settings=None):
         return filter_active_detections(
-            self.candidates,
+            self._indexed_candidates(),
             self.persons,
             self.context_detections,
             DETECTOR_FLOOR_CONFIDENCE,
             settings=settings,
         )
 
-    def active_detections(self, settings=None):
-        return filter_active_detections(
-            self.candidates,
+    def resolve_render_plan(self, settings=None):
+        """Return (active_dets, active_safety, active_manual, ui_regions, qc_flags)."""
+        filtered = filter_active_detections(
+            self._indexed_candidates(),
             self.persons,
             self.context_detections,
             self.threshold,
             settings=settings,
         )
 
-    def extra_regions_and_flags(self, settings=None):
-        return plan_safety_regions(
+        ui_regions = []
+        active_dets = []
+        for det in filtered:
+            rid = det["_cid"]
+            disabled = rid in self.disabled_region_ids
+            ui_regions.append({
+                "id": rid,
+                "kind": "detection",
+                "label": det["label"],
+                "score": round(float(det["score"]), 3),
+                "box": [int(v) for v in det["box"]],
+                "norm_box": self._norm_box(det["box"]),
+                "disabled": disabled,
+            })
+            if not disabled:
+                active_dets.append(det)
+
+        raw_safety, qc_flags = plan_safety_regions(
             self.candidates,
             self.persons,
             (self.height, self.width),
             self.threshold,
             settings=settings,
             context_detections=self.context_detections,
+            active_override=active_dets,
         )
+
+        active_safety = []
+        for idx, reg in enumerate(raw_safety):
+            rid = f"safety_{reg['kind']}_{idx}"
+            disabled = rid in self.disabled_region_ids
+            box = reg.get("box") or [0, 0, 0, 0]
+            ui_regions.append({
+                "id": rid,
+                "kind": reg["kind"],
+                "label": "PELVIS_SAFETY_NET" if reg["kind"] == "pelvis_ellipse" else "CHEST_SPAN",
+                "score": None,
+                "box": [int(v) for v in box],
+                "norm_box": self._norm_box(box),
+                "disabled": disabled,
+            })
+            if not disabled:
+                active_safety.append(reg)
+
+        active_manual = []
+        for mbox in self.manual_boxes:
+            ui_regions.append({
+                "id": mbox["id"],
+                "kind": "manual",
+                "label": "MANUAL_BLUR",
+                "score": 1.0,
+                "box": [int(v) for v in mbox["box"]],
+                "norm_box": self._norm_box(mbox["box"]),
+                "disabled": False,
+            })
+            active_manual.append(mbox)
+
+        return active_dets, active_safety, active_manual, ui_regions, qc_flags
 
     def to_dict(self, settings=None):
         all_allowed = self.available_candidates(settings=settings)
-        active = self.active_detections(settings=settings)
-        extra_regions, qc_flags = self.extra_regions_and_flags(settings=settings)
-        blurred_count = len(active)
-        total_candidates = len(all_allowed)
-        check_count = sum(1 for d in active if d["score"] < CHECK_CONFIDENCE)
+        active_dets, active_safety, active_manual, ui_regions, qc_flags = self.resolve_render_plan(settings=settings)
+        blurred_count = len(active_dets) + len(active_manual)
+        total_candidates = len(all_allowed) + len(active_manual)
+        check_count = sum(1 for d in active_dets if d["score"] < CHECK_CONFIDENCE)
         return {
             "id": self.id,
             "filename": self.filename,
@@ -171,11 +250,13 @@ class ImageRecord:
             "sensitivity": self.sensitivity,
             "blurred_count": blurred_count,
             "total_candidates": total_candidates,
-            "safety_count": len(extra_regions),
+            "safety_count": len(active_safety),
+            "manual_count": len(active_manual),
             "persons_count": len(self.persons),
             "qc_flags": qc_flags,
+            "regions": ui_regions,
             "check_count": check_count,
-            "no_detections": blurred_count == 0 and len(extra_regions) == 0,
+            "no_detections": blurred_count == 0 and len(active_safety) == 0,
             "needs_check": check_count > 0,
             "revision": self.revision,
             "thumb_url": f"/preview/{self.id}/thumb?v={self.revision}",
@@ -185,7 +266,7 @@ class ImageRecord:
 
 
 class _ImageCache:
-    """Small thread-safe LRU cache for decoded full-resolution images to speed up slider updates."""
+    """Small thread-safe LRU cache for decoded full-resolution images."""
 
     def __init__(self, max_bytes=FULLRES_CACHE_MAX_BYTES):
         self.max_bytes = max_bytes
@@ -227,18 +308,28 @@ class _ImageCache:
 
 
 class BlurSession:
-    """Manages uploaded images and live settings in a temporary directory cleaned up at exit."""
+    """Manages uploaded images, model selection, live settings, and temporary workspace."""
 
-    def __init__(self, detector=None, pose_detector=None):
+    def __init__(self, detector=None, pose_detector=None, segmenter=None, detector_640=None):
         cleanup_stale_temp_dirs()
         self.detector = detector if detector is not None else NudeNetDetector()
+        if detector_640 is not None:
+            self.detector_640 = detector_640
+        elif MODEL_640_PATH.is_file():
+            self.detector_640 = NudeNetDetector(model_path=MODEL_640_PATH, input_size=640)
+        else:
+            self.detector_640 = None
+
         self.pose_detector = pose_detector if pose_detector is not None else PoseDetector()
+        self.segmenter = segmenter if segmenter is not None else PersonSegmenter()
+
         self._temp_dir_obj = tempfile.TemporaryDirectory(prefix=TEMP_PREFIX)
         self.temp_dir = Path(self._temp_dir_obj.name)
         self._images = OrderedDict()
         self._lock = threading.Lock()
         self._cache = _ImageCache()
-        self._settings = default_session_settings()
+        initial_mode = "640m" if (self.detector_640 and self.detector_640.available) else "320n_hq"
+        self._settings = default_session_settings(model_mode=initial_mode)
         self.output_dir = ""
         atexit.register(self.close)
 
@@ -250,6 +341,10 @@ class BlurSession:
             self._temp_dir_obj.cleanup()
         except Exception:
             pass
+
+    @property
+    def model_640_available(self):
+        return self.detector_640 is not None and self.detector_640.available
 
     def get_settings(self):
         with self._lock:
@@ -267,36 +362,85 @@ class BlurSession:
             self._cache.put(rec.id, bgr, icc)
         return bgr, icc
 
+    def _load_person_mask(self, rec, settings):
+        if not settings.get("use_person_segmentation", True):
+            return None
+        if not rec.person_mask_path.is_file():
+            return None
+        mask = cv2.imread(str(rec.person_mask_path), cv2.IMREAD_GRAYSCALE)
+        return mask
+
+    def _run_nudenet(self, bgr, persons, model_mode):
+        if model_mode == "640m" and self.model_640_available:
+            det = self.detector_640
+            use_crops = True
+        else:
+            det = self.detector
+            use_crops = model_mode != "320n_fast"
+
+        if hasattr(det, "detect_with_context"):
+            return det.detect_with_context(
+                bgr,
+                floor_confidence=DETECTOR_FLOOR_CONFIDENCE,
+                persons=persons,
+                person_crops=use_crops,
+            )
+        return det.detect(bgr, floor_confidence=DETECTOR_FLOOR_CONFIDENCE), []
+
     def _render_blurred_previews(self, rec, full_bgr, settings):
-        active = rec.active_detections(settings=settings)
-        extra_regions, _ = rec.extra_regions_and_flags(settings=settings)
+        active_dets, active_safety, active_manual, _, _ = rec.resolve_render_plan(settings=settings)
+        person_mask = self._load_person_mask(rec, settings)
         blurred_bgr = apply_blur(
             full_bgr,
-            active,
-            extra_regions=extra_regions,
+            active_dets,
+            extra_regions=active_safety,
             expand_ratio=settings["blur_expand_ratio"],
             pixel_blocks=settings["blur_pixel_blocks"],
+            person_mask=person_mask,
+            manual_boxes=active_manual,
         )
         rec.blurred_preview_path.write_bytes(encode_preview_jpeg(blurred_bgr))
         rec.blurred_thumb_path.write_bytes(encode_thumbnail_jpeg(blurred_bgr))
 
+    def load_model_640(self, onnx_path):
+        """Load an external NudeNet 640m.onnx file, verify it in cv2.dnn, and switch to 640m mode."""
+        path = Path(str(onnx_path or "").strip()).expanduser()
+        if not path.is_file() or path.suffix.lower() != ".onnx":
+            raise ValueError(f"Invalid ONNX model file: {onnx_path}")
+        det640 = NudeNetDetector(model_path=path, input_size=640)
+        if not det640.available:
+            raise ValueError(det640.error or "Failed to load 640m ONNX model")
+        self.detector_640 = det640
+        return self.update_settings({"model_mode": "640m"})
+
     def update_settings(self, payload, reset=False):
-        """Validate and apply settings updates; re-renders existing images when render options change."""
+        """Validate and apply settings updates; re-detects or re-renders images as needed."""
         render_keys = {
             "enabled_classes",
             "pelvis_safety_net",
             "chest_span",
             "suppress_male_chest",
+            "suppress_limb_fp",
+            "use_person_segmentation",
             "genital_ok_score",
             "blur_expand_ratio",
             "blur_pixel_blocks",
         }
         with self._lock:
             old = dict(self._settings)
-            new_cfg = default_session_settings() if reset else dict(self._settings)
+            default_mode = "640m" if self.model_640_available else "320n_hq"
+            new_cfg = default_session_settings(model_mode=default_mode) if reset else dict(self._settings)
             new_cfg["enabled_classes"] = list(new_cfg["enabled_classes"])
 
             if not reset and isinstance(payload, dict):
+                if payload.get("model_mode") is not None:
+                    mode = str(payload["model_mode"])
+                    if mode not in MODEL_MODES:
+                        raise ValueError(f"Unsupported model_mode: {mode}")
+                    if mode == "640m" and not self.model_640_available:
+                        raise ValueError("640m.onnx is not available locally. Load a 640m.onnx file first.")
+                    new_cfg["model_mode"] = mode
+
                 if payload.get("default_threshold") is not None:
                     new_cfg["default_threshold"] = round(clamp_threshold(payload["default_threshold"]), 4)
                     new_cfg["default_sensitivity"] = threshold_to_sensitivity(new_cfg["default_threshold"])
@@ -308,11 +452,15 @@ class BlurSession:
                     raw_classes = payload["enabled_classes"]
                     if not isinstance(raw_classes, list):
                         raise ValueError("enabled_classes must be a list")
-                    # MALE_BREAST_EXPOSED is explicitly excluded and can never be enabled
-                    filtered = [c for c in ORDERED_ALLOWED_CLASSES if c in set(raw_classes)]
-                    new_cfg["enabled_classes"] = filtered
+                    new_cfg["enabled_classes"] = [c for c in ORDERED_ALLOWED_CLASSES if c in set(raw_classes)]
 
-                for bool_key in ("pelvis_safety_net", "chest_span", "suppress_male_chest"):
+                for bool_key in (
+                    "pelvis_safety_net",
+                    "chest_span",
+                    "suppress_male_chest",
+                    "suppress_limb_fp",
+                    "use_person_segmentation",
+                ):
                     if bool_key in payload:
                         new_cfg[bool_key] = bool(payload[bool_key])
 
@@ -329,21 +477,28 @@ class BlurSession:
                     new_cfg["blur_pixel_blocks"] = max(3, min(16, val))
 
             self._settings = new_cfg
-            render_changed = any(old.get(k) != new_cfg.get(k) for k in render_keys)
+            model_changed = old.get("model_mode") != new_cfg.get("model_mode")
+            render_changed = model_changed or any(old.get(k) != new_cfg.get(k) for k in render_keys)
             records = list(self._images.values())
 
         if render_changed and records:
             for rec in records:
                 with rec.lock:
                     full_bgr, _ = self._load_fullres(rec)
-                    if full_bgr is not None:
-                        rec.revision += 1
-                        self._render_blurred_previews(rec, full_bgr, new_cfg)
+                    if full_bgr is None:
+                        continue
+                    if model_changed:
+                        candidates, context_dets = self._run_nudenet(full_bgr, rec.persons, new_cfg["model_mode"])
+                        rec.candidates = candidates
+                        rec.context_detections = context_dets
+                        rec.disabled_region_ids.clear()
+                    rec.revision += 1
+                    self._render_blurred_previews(rec, full_bgr, new_cfg)
 
         return self.get_settings(), [r.to_dict(settings=new_cfg) for r in records]
 
     def add_image(self, filename, raw_bytes):
-        """Validate, store, detect (>= 0.05) + pose, blur at current default threshold, and render previews."""
+        """Validate, store, run pose/segmentation/NudeNet, blur, and generate previews."""
         safe_name = sanitize_filename(Path(str(filename or "")).name, "")
         if not safe_name or not is_supported_filename(safe_name):
             raise ValueError(f"Unsupported file format: {filename}")
@@ -375,15 +530,17 @@ class BlurSession:
         orig_preview_path = img_dir / "orig_preview.jpg"
         blurred_preview_path = img_dir / "blurred_preview.jpg"
         blurred_thumb_path = img_dir / "blurred_thumb.jpg"
+        person_mask_path = img_dir / "person_mask.png"
 
         orig_preview_path.write_bytes(encode_preview_jpeg(bgr))
 
-        if hasattr(self.detector, "detect_with_context"):
-            candidates, context_dets = self.detector.detect_with_context(bgr, floor_confidence=DETECTOR_FLOOR_CONFIDENCE)
-        else:
-            candidates = self.detector.detect(bgr, floor_confidence=DETECTOR_FLOOR_CONFIDENCE)
-            context_dets = []
         persons = self.pose_detector.detect(bgr) if self.pose_detector.available else []
+        if self.segmenter.available:
+            pmask = self.segmenter.segment_persons(bgr)
+            if pmask is not None:
+                cv2.imwrite(str(person_mask_path), pmask)
+
+        candidates, context_dets = self._run_nudenet(bgr, persons, settings_snapshot["model_mode"])
         h, w = bgr.shape[:2]
 
         rec = ImageRecord(
@@ -395,6 +552,7 @@ class BlurSession:
             orig_preview_path=orig_preview_path,
             blurred_preview_path=blurred_preview_path,
             blurred_thumb_path=blurred_thumb_path,
+            person_mask_path=person_mask_path,
             candidates=candidates,
             context_detections=context_dets,
             persons=persons,
@@ -435,6 +593,64 @@ class BlurSession:
             if full_bgr is None:
                 raise RuntimeError("Original image data is missing")
             rec.threshold = new_threshold
+            rec.revision += 1
+            self._render_blurred_previews(rec, full_bgr, settings)
+            return rec.to_dict(settings=settings)
+
+    def update_regions(self, image_id, payload):
+        """Interactive per-photo region editing: toggle detected/safety region or add/remove manual box."""
+        rec = self.get_record(image_id)
+        if rec is None:
+            raise KeyError("Image not found")
+        action = str((payload or {}).get("action") or "").strip()
+        settings = self.get_settings()
+
+        with rec.lock:
+            full_bgr, _ = self._load_fullres(rec)
+            if full_bgr is None:
+                raise RuntimeError("Original image data is missing")
+
+            if action == "toggle":
+                rid = str(payload.get("region_id") or "")
+                if not rid:
+                    raise ValueError("region_id is required")
+                if rid.startswith("manual_"):
+                    rec.manual_boxes = [m for m in rec.manual_boxes if m["id"] != rid]
+                else:
+                    if rid in rec.disabled_region_ids:
+                        rec.disabled_region_ids.remove(rid)
+                    else:
+                        rec.disabled_region_ids.add(rid)
+            elif action == "add_manual":
+                norm_box = payload.get("norm_box")
+                px_box = payload.get("box")
+                if isinstance(norm_box, list) and len(norm_box) == 4:
+                    nx1, ny1, nx2, ny2 = [max(0.0, min(1.0, float(v))) for v in norm_box]
+                    x1 = int(round(min(nx1, nx2) * rec.width))
+                    y1 = int(round(min(ny1, ny2) * rec.height))
+                    x2 = int(round(max(nx1, nx2) * rec.width))
+                    y2 = int(round(max(ny1, ny2) * rec.height))
+                elif isinstance(px_box, list) and len(px_box) == 4:
+                    x1, y1, x2, y2 = [int(round(float(v))) for v in px_box]
+                    x1, x2 = max(0, min(x1, x2)), min(rec.width, max(x1, x2))
+                    y1, y2 = max(0, min(y1, y2)), min(rec.height, max(y1, y2))
+                else:
+                    raise ValueError("norm_box or box [x1, y1, x2, y2] is required")
+                if x2 - x1 < 4 or y2 - y1 < 4:
+                    raise ValueError("Manual blur box is too small")
+                rec.manual_boxes.append({
+                    "id": f"manual_{uuid.uuid4().hex[:8]}",
+                    "box": [x1, y1, x2, y2],
+                })
+            elif action == "remove_manual":
+                rid = str(payload.get("region_id") or "")
+                rec.manual_boxes = [m for m in rec.manual_boxes if m["id"] != rid]
+            elif action == "reset_regions":
+                rec.disabled_region_ids.clear()
+                rec.manual_boxes.clear()
+            else:
+                raise ValueError(f"Unsupported region action: {action}")
+
             rec.revision += 1
             self._render_blurred_previews(rec, full_bgr, settings)
             return rec.to_dict(settings=settings)
@@ -496,14 +712,16 @@ class BlurSession:
                 full_bgr, icc = self._load_fullres(rec)
                 if full_bgr is None:
                     raise RuntimeError(f"Original image missing: {rec.filename}")
-                active = rec.active_detections(settings=settings)
-                extra_regions, _ = rec.extra_regions_and_flags(settings=settings)
+                active_dets, active_safety, active_manual, _, _ = rec.resolve_render_plan(settings=settings)
+                person_mask = self._load_person_mask(rec, settings)
                 blurred_bgr = apply_blur(
                     full_bgr,
-                    active,
-                    extra_regions=extra_regions,
+                    active_dets,
+                    extra_regions=active_safety,
                     expand_ratio=settings["blur_expand_ratio"],
                     pixel_blocks=settings["blur_pixel_blocks"],
+                    person_mask=person_mask,
+                    manual_boxes=active_manual,
                 )
                 jpeg_bytes = encode_export_jpeg(blurred_bgr, icc_profile=icc)
                 dest = unique_output_path(out_path, rec.filename)
@@ -513,8 +731,8 @@ class BlurSession:
                     "source": rec.filename,
                     "output_name": dest.name,
                     "output_path": str(dest),
-                    "blurred_count": len(active),
-                    "safety_count": len(extra_regions),
+                    "blurred_count": len(active_dets) + len(active_manual),
+                    "safety_count": len(active_safety),
                 })
 
         return {

@@ -27,9 +27,13 @@ const settingsBody = document.getElementById('settings-body');
 const btnToggleSettings = document.getElementById('btn-toggle-settings');
 const btnResetSettings = document.getElementById('btn-reset-settings');
 const settingsClasses = document.getElementById('settings-classes');
+const setModelMode = document.getElementById('set-model-mode');
+const btnLoad640m = document.getElementById('btn-load-640m');
 const setPelvisSafety = document.getElementById('set-pelvis-safety');
 const setChestSpan = document.getElementById('set-chest-span');
 const setSuppressMale = document.getElementById('set-suppress-male');
+const setSuppressLimb = document.getElementById('set-suppress-limb');
+const setUseSegmentation = document.getElementById('set-use-segmentation');
 const setGenitalCutoff = document.getElementById('set-genital-cutoff');
 const valGenitalCutoff = document.getElementById('val-genital-cutoff');
 const setDefaultSensitivity = document.getElementById('set-default-sensitivity');
@@ -41,6 +45,9 @@ const valPixelBlocks = document.getElementById('val-pixel-blocks');
 
 let images = [];
 let dragCounter = 0;
+let model640Available = false;
+let poseAvailable = false;
+let segAvailable = false;
 
 function sensitivityToThreshold(pct) {
     const clamped = Math.max(0, Math.min(100, Number(pct)));
@@ -91,8 +98,28 @@ function renderSummary() {
     gallerySummary.textContent = parts.join(' · ');
 }
 
+function updateStatusPill(modelMode) {
+    const base = modelMode === '640m' && model640Available ? 'NudeNet 640m' : (modelMode === '320n_fast' ? 'NudeNet 320n Fast' : 'NudeNet 320n HQ');
+    const extras = [];
+    if (poseAvailable) extras.push('Pose');
+    if (segAvailable) extras.push('Seg');
+    modelStatusText.textContent = extras.length ? `Offline · ${base} + ${extras.join(' + ')}` : `Offline · ${base}`;
+}
+
 function applySettingsToDom(cfg) {
     if (!cfg) return;
+    const opt640 = setModelMode.querySelector('option[value="640m"]');
+    if (opt640) {
+        opt640.disabled = !model640Available;
+        opt640.textContent = model640Available
+            ? 'NudeNet 640m · High Accuracy'
+            : 'NudeNet 640m · High Accuracy (load .onnx first)';
+    }
+    if (cfg.model_mode) {
+        setModelMode.value = cfg.model_mode;
+        updateStatusPill(cfg.model_mode);
+    }
+
     const enabledSet = new Set(cfg.enabled_classes || []);
     for (const cb of settingsClasses.querySelectorAll('input[type="checkbox"]')) {
         cb.checked = enabledSet.has(cb.value);
@@ -100,6 +127,8 @@ function applySettingsToDom(cfg) {
     setPelvisSafety.checked = Boolean(cfg.pelvis_safety_net);
     setChestSpan.checked = Boolean(cfg.chest_span);
     setSuppressMale.checked = Boolean(cfg.suppress_male_chest);
+    setSuppressLimb.checked = Boolean(cfg.suppress_limb_fp ?? true);
+    setUseSegmentation.checked = Boolean(cfg.use_person_segmentation ?? true);
 
     const cutoff = Number(cfg.genital_ok_score ?? 0.35);
     setGenitalCutoff.value = cutoff.toFixed(2);
@@ -125,10 +154,13 @@ function collectSettingsFromDom() {
         if (cb.checked) enabledClasses.push(cb.value);
     }
     return {
+        model_mode: setModelMode.value,
         enabled_classes: enabledClasses,
         pelvis_safety_net: setPelvisSafety.checked,
         chest_span: setChestSpan.checked,
         suppress_male_chest: setSuppressMale.checked,
+        suppress_limb_fp: setSuppressLimb.checked,
+        use_person_segmentation: setUseSegmentation.checked,
         genital_ok_score: Number(setGenitalCutoff.value),
         default_sensitivity: Number(setDefaultSensitivity.value),
         blur_expand_ratio: Number(setBlurExpand.value) / 100,
@@ -138,6 +170,12 @@ function collectSettingsFromDom() {
 
 async function commitSettings(patch = null) {
     try {
+        if (patch?.model_mode || (!patch && setModelMode.value)) {
+            // Inform user when switching models on loaded photos
+            if (images.length > 0 && patch?.model_mode) {
+                showToast(`Re-running detection with ${patch.model_mode}...`);
+            }
+        }
         const res = await api.updateSettings(patch || collectSettingsFromDom());
         applySettingsToDom(res.settings);
         if (Array.isArray(res.images)) {
@@ -388,6 +426,20 @@ const modal = createReviewModal({
             throw err;
         }
     },
+    onRegionAction: async (imageId, payload) => {
+        try {
+            const res = await api.updateRegions(imageId, payload);
+            const updated = res.image;
+            const idx = images.findIndex((i) => i.id === imageId);
+            if (idx !== -1) {
+                images[idx] = updated;
+                renderGallery();
+                modal.refresh();
+            }
+        } catch (err) {
+            showToast(err.message, { type: 'error' });
+        }
+    },
     onSaveSingle: (imageId) => handleSave(imageId),
 });
 
@@ -401,12 +453,33 @@ btnToggleSettings.addEventListener('click', () => {
 
 btnResetSettings.addEventListener('click', () => commitSettings({ reset: true }));
 
+setModelMode.addEventListener('change', () => commitSettings({ model_mode: setModelMode.value }));
+btnLoad640m.addEventListener('click', async () => {
+    try {
+        const res = await api.loadExternalModel();
+        if (res.success) {
+            model640Available = true;
+            applySettingsToDom(res.settings);
+            if (Array.isArray(res.images)) {
+                images = res.images;
+                renderGallery();
+                modal.refresh();
+            }
+            showToast('Loaded NudeNet 640m.onnx model.', { type: 'success' });
+        }
+    } catch (err) {
+        showToast(err.message, { type: 'error' });
+    }
+});
+
 for (const cb of settingsClasses.querySelectorAll('input[type="checkbox"]')) {
     cb.addEventListener('change', () => commitSettings());
 }
 setPelvisSafety.addEventListener('change', () => commitSettings());
 setChestSpan.addEventListener('change', () => commitSettings());
 setSuppressMale.addEventListener('change', () => commitSettings());
+setSuppressLimb.addEventListener('change', () => commitSettings());
+setUseSegmentation.addEventListener('change', () => commitSettings());
 
 setGenitalCutoff.addEventListener('input', () => {
     valGenitalCutoff.textContent = Number(setGenitalCutoff.value).toFixed(2);
@@ -509,14 +582,14 @@ window.addEventListener('drop', (e) => {
 async function init() {
     try {
         const [cfg, list] = await Promise.all([api.getConfig(), api.getImages()]);
+        model640Available = Boolean(cfg.model_640_available);
+        poseAvailable = Boolean(cfg.pose_model_available);
+        segAvailable = Boolean(cfg.seg_model_available);
+
         if (!cfg.model_available) {
             modelStatusPill.classList.add('error');
             modelStatusText.textContent = 'Model missing (320n.onnx)';
             showToast(cfg.model_error || 'NudeNet 320n.onnx model is not loaded.', { type: 'error' });
-        } else if (cfg.pose_model_available) {
-            modelStatusText.textContent = 'Offline · NudeNet 320n + Pose';
-        } else {
-            modelStatusText.textContent = 'Offline · NudeNet 320n (no pose)';
         }
         applySettingsToDom(cfg.settings);
         if (cfg.output_dir) {

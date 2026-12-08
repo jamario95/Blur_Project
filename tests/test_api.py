@@ -58,6 +58,8 @@ def test_security_token_host_traversal_and_csp(live_server):
         ("/api/sensitivity", b'{"image_id": "x", "sensitivity": 50}'),
         ("/api/output-dir", b'{"output_dir": "/tmp"}'),
         ("/api/settings", b'{"pelvis_safety_net": false}'),
+        ("/api/load-model", b'{"path": "/tmp/nope.onnx"}'),
+        ("/api/images/x/regions", b'{"action": "reset_regions"}'),
         ("/api/images", b"{}"),
     ):
         st, _, _ = _request(
@@ -301,3 +303,46 @@ def test_editable_settings_recalculate_and_exclude_male_breast(live_server):
     )
     assert st_rst == 200
     assert json.loads(raw_rst)["images"][0]["safety_count"] == 2
+
+    # Interactive per-image region editing: toggle detected region off, add manual box, reset
+    rec_id = rec["id"]
+    first_region_id = json.loads(raw_rst)["images"][0]["regions"][0]["id"]
+    st_tog, _, raw_tog = _request(
+        f"{url}/api/images/{rec_id}/regions",
+        method="POST",
+        body=json.dumps({"action": "toggle", "region_id": first_region_id}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_tog == 200
+    tog_img = json.loads(raw_tog)["image"]
+    assert tog_img["blurred_count"] == 1
+    assert any(r["id"] == first_region_id and r["disabled"] is True for r in tog_img["regions"])
+
+    st_add, _, raw_add = _request(
+        f"{url}/api/images/{rec_id}/regions",
+        method="POST",
+        body=json.dumps({"action": "add_manual", "norm_box": [0.1, 0.1, 0.3, 0.3]}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_add == 200
+    add_img = json.loads(raw_add)["image"]
+    assert add_img["manual_count"] == 1
+    assert add_img["blurred_count"] == 2
+
+    # Switch model_mode between 320n_hq and 320n_fast, and reject missing 640m
+    st_fast, _, raw_fast = _request(
+        f"{url}/api/settings",
+        method="POST",
+        body=json.dumps({"model_mode": "320n_fast"}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_fast == 200
+    assert json.loads(raw_fast)["settings"]["model_mode"] == "320n_fast"
+
+    st_640, _, _ = _request(
+        f"{url}/api/settings",
+        method="POST",
+        body=json.dumps({"model_mode": "640m"}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-BlurStudio-Token": token},
+    )
+    assert st_640 == 400

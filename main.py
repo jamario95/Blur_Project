@@ -108,6 +108,38 @@ def choose_folder_dialog(title="Select output folder:"):
     return res.stdout.strip().rstrip("/") or None
 
 
+def choose_onnx_file_dialog(title="Select NudeNet 640m.onnx model file:"):
+    """Native OS file picker for .onnx model files; returns POSIX path string or None."""
+    safe_title = re.sub(r"[\x00-\x1f]", " ", str(title or "Select ONNX model:"))[:120]
+    if sys.platform == "darwin":
+        cmd = [
+            "osascript",
+            "-e", "on run argv",
+            "-e", 'return POSIX path of (choose file with prompt (item 1 of argv) of type {"onnx"})',
+            "-e", "end run",
+            safe_title,
+        ]
+        env = None
+    elif sys.platform == "win32":
+        ps_script = (
+            '[System.Reflection.Assembly]::LoadWithPartialName("System.windows.forms") | Out-Null; '
+            '$d = New-Object System.Windows.Forms.OpenFileDialog; '
+            '$d.Title = $env:BLURSTUDIO_DIALOG_TITLE; '
+            '$d.Filter = "ONNX models (*.onnx)|*.onnx"; '
+            'if ($d.ShowDialog() -eq "OK") { Write-Output $d.FileName }'
+        )
+        cmd = ["powershell", "-NoProfile", "-Command", ps_script]
+        env = dict(os.environ, BLURSTUDIO_DIALOG_TITLE=safe_title)
+    else:
+        cmd = ["zenity", "--file-selection", "--file-filter=*.onnx", f"--title={safe_title}"]
+        env = None
+
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
+    if res.returncode != 0:
+        return None
+    return res.stdout.strip() or None
+
+
 def open_in_file_manager(folder):
     if sys.platform == "darwin":
         subprocess.run(["open", str(folder)], check=False)
@@ -345,8 +377,11 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
             "version": APP_VERSION,
             "model_available": sess.detector.available,
             "model_error": sess.detector.error,
+            "model_640_available": sess.model_640_available,
             "pose_model_available": sess.pose_detector.available,
             "pose_model_error": sess.pose_detector.error,
+            "seg_model_available": sess.segmenter.available,
+            "seg_model_error": sess.segmenter.error,
             "default_threshold": DEFAULT_THRESHOLD,
             "default_sensitivity": threshold_to_sensitivity(DEFAULT_THRESHOLD),
             "threshold_min": THRESHOLD_MIN,
@@ -390,11 +425,16 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
                 return self._post_images()
             if path == "/api/settings":
                 return self._post_settings()
+            if path == "/api/load-model":
+                return self._post_load_model()
             if path == "/api/sensitivity":
                 return self._post_sensitivity()
             m_sens = re.fullmatch(r"/api/images/([a-zA-Z0-9_-]+)/sensitivity", path)
             if m_sens:
                 return self._post_sensitivity(m_sens.group(1))
+            m_reg = re.fullmatch(r"/api/images/([a-zA-Z0-9_-]+)/regions", path)
+            if m_reg:
+                return self._post_regions(m_reg.group(1))
             m_del = re.fullmatch(r"/api/images/([a-zA-Z0-9_-]+)/delete", path)
             if m_del:
                 return self._delete_image(m_del.group(1))
@@ -513,6 +553,35 @@ class BlurStudioRequestHandler(BaseHTTPRequestHandler):
             return self.send_json({"error": str(exc)}, status_code=400)
         return self.send_json({"success": True, "settings": settings, "images": images})
 
+    def _post_regions(self, image_id):
+        payload = self._read_json_body()
+        try:
+            updated = self.server.session.update_regions(image_id, payload)
+        except KeyError:
+            return self.send_json({"error": "Image not found"}, status_code=404)
+        except ValueError as exc:
+            return self.send_json({"error": str(exc)}, status_code=400)
+        return self.send_json({"image": updated})
+
+    def _post_load_model(self):
+        payload = self._read_json_body()
+        model_path = str(payload.get("path") or "").strip()
+        if not model_path:
+            chosen = choose_onnx_file_dialog()
+            if not chosen:
+                return self.send_json({"success": False, "cancelled": True})
+            model_path = chosen
+        try:
+            settings, images = self.server.session.load_model_640(model_path)
+        except ValueError as exc:
+            return self.send_json({"success": False, "error": str(exc)}, status_code=400)
+        return self.send_json({
+            "success": True,
+            "model_640_available": True,
+            "settings": settings,
+            "images": images,
+        })
+
     def _delete_image(self, image_id):
         if self.server.session.remove_image(image_id):
             return self.send_json({"success": True, "id": image_id})
@@ -612,7 +681,9 @@ def main():
     print("=" * 60)
     print(f"  Server:   {app_url}")
     print(f"  Detector: {'Loaded' if session.detector.available else session.detector.error}")
+    print(f"  640m:     {'Loaded' if session.model_640_available else 'Not present (optional)'}")
     print(f"  Pose:     {'Loaded' if session.pose_detector.available else session.pose_detector.error}")
+    print(f"  Seg:      {'Loaded' if session.segmenter.available else session.segmenter.error}")
     print("=" * 60)
 
     if os.environ.get("BLURSTUDIO_NO_BROWSER") != "1":

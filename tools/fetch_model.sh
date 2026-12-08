@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 DEST_DIR="${1:-models}"
 NUDE_FILE="$DEST_DIR/320n.onnx"
 POSE_FILE="$DEST_DIR/yolov8n-pose.onnx"
+SEG_FILE="$DEST_DIR/yolov8n-seg.onnx"
 
 mkdir -p "$DEST_DIR"
 
@@ -49,18 +50,29 @@ PY
     rm -rf "$TMP_DIR"
 fi
 
-if [ -f "$POSE_FILE" ] && [ -s "$POSE_FILE" ]; then
-    echo "Model already present: $POSE_FILE"
+if [ -f "$POSE_FILE" ] && [ -s "$POSE_FILE" ] && [ -f "$SEG_FILE" ] && [ -s "$SEG_FILE" ]; then
+    echo "Models already present: $POSE_FILE, $SEG_FILE"
 else
     TMP_POSE="$(mktemp -d)"
     trap 'rm -rf "$TMP_POSE"' EXIT
-    echo "Exporting lightweight yolov8n-pose.onnx in temporary environment..."
+    echo "Exporting lightweight yolov8n-pose.onnx and yolov8n-seg.onnx in temporary environment..."
     "$PY_BIN" -m venv "$TMP_POSE/venv"
     "$TMP_POSE/venv/bin/pip" install -q ultralytics onnx
     (
         cd "$TMP_POSE"
-        "$TMP_POSE/venv/bin/python" -c "from ultralytics import YOLO; YOLO('yolov8n-pose.pt').export(format='onnx', imgsz=640, simplify=False)"
+        if [ ! -f "$POSE_FILE" ] || [ ! -s "$POSE_FILE" ]; then
+            "$TMP_POSE/venv/bin/python" -c "from ultralytics import YOLO; YOLO('yolov8n-pose.pt').export(format='onnx', imgsz=640, simplify=False)"
+        fi
+        if [ ! -f "$SEG_FILE" ] || [ ! -s "$SEG_FILE" ]; then
+            "$TMP_POSE/venv/bin/python" -c "from ultralytics import YOLO; YOLO('yolov8n-seg.pt').export(format='onnx', imgsz=640, simplify=False)"
+        fi
     )
-    mv "$TMP_POSE/yolov8n-pose.onnx" "$POSE_FILE"
-    echo "Exported -> $POSE_FILE ($(stat -f%z "$POSE_FILE") bytes)"
+    if [ -f "$TMP_POSE/yolov8n-pose.onnx" ]; then
+        mv "$TMP_POSE/yolov8n-pose.onnx" "$POSE_FILE"
+        echo "Exported -> $POSE_FILE ($(stat -f%z "$POSE_FILE") bytes)"
+    fi
+    if [ -f "$TMP_POSE/yolov8n-seg.onnx" ]; then
+        mv "$TMP_POSE/yolov8n-seg.onnx" "$SEG_FILE"
+        echo "Exported -> $SEG_FILE ($(stat -f%z "$SEG_FILE") bytes)"
+    fi
 fi

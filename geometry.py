@@ -1,4 +1,4 @@
-"""Blur Studio — pose-guided pelvis safety net, both-breasts span, and male-chest filtering."""
+"""Blur Studio — pose-guided pelvis safety net, both-breasts span, male-chest & limb filtering."""
 
 import math
 
@@ -25,12 +25,11 @@ from config import (
 
 # COCO-17 keypoint indices
 KP_NOSE = 0
-KP_LSH = 5
-KP_RSH = 6
-KP_LHIP = 11
-KP_RHIP = 12
-KP_LKNEE = 13
-KP_RKNEE = 14
+KP_LSH, KP_RSH = 5, 6
+KP_LELB, KP_RELB = 7, 8
+KP_LWRI, KP_RWRI = 9, 10
+KP_LHIP, KP_RHIP = 11, 12
+KP_LKNEE, KP_RKNEE = 13, 14
 
 ALLOWED_BLUR_CLASSES = set(TARGET_CLASSES) - {"MALE_BREAST_EXPOSED"}
 TRIGGER_CLASS_SET = set(TRIGGER_CLASSES)
@@ -105,43 +104,95 @@ def _person_appears_male(person_ctx):
     return False
 
 
+def is_limb_false_positive(det, person):
+    """True when a low/medium-confidence detection (< 0.50) clearly sits on an elbow/wrist/knee/head."""
+    if float(det.get("score", 0.0)) >= 0.50 or not person:
+        return False
+    bx0, by0, bx1, by1 = person["box"]
+    scale = max(bx1 - bx0, by1 - by0)
+    if scale <= 0:
+        return False
+    kpts = person.get("kpts")
+    if not kpts or len(kpts) < 15:
+        return False
+
+    cx, cy = _det_center(det)
+
+    def dist(idx):
+        kx, ky, kc = kpts[idx]
+        if float(kc) < 0.25:
+            return None
+        return float(math.hypot(cx - float(kx), cy - float(ky)) / scale)
+
+    limbs = [d for d in (dist(KP_LELB), dist(KP_RELB), dist(KP_LWRI), dist(KP_RWRI), dist(KP_LKNEE), dist(KP_RKNEE)) if d is not None]
+    if not limbs:
+        return False
+
+    hips = [d for d in (dist(KP_LHIP), dist(KP_RHIP)) if d is not None]
+    shoulders = [d for d in (dist(KP_LSH), dist(KP_RSH)) if d is not None]
+    nose = dist(KP_NOSE)
+    lbl = det["label"]
+
+    if lbl in ("BUTTOCKS_EXPOSED", "MALE_GENITALIA_EXPOSED", "FEMALE_GENITALIA_EXPOSED", "ANUS_EXPOSED"):
+        min_limb = min(limbs)
+        min_hip = min(hips) if hips else 999.0
+        if min_limb < 0.16 and min_hip > min_limb + 0.06:
+            return True
+        if nose is not None and nose < 0.22 and min_hip > 0.30:
+            return True
+        if shoulders and min(shoulders) < 0.15 and min_hip > 0.30:
+            return True
+
+    if lbl == "FEMALE_BREAST_EXPOSED":
+        arms = [d for d in (dist(KP_LELB), dist(KP_RELB), dist(KP_LWRI), dist(KP_RWRI)) if d is not None]
+        if arms:
+            min_arm = min(arms)
+            min_sh = min(shoulders) if shoulders else 999.0
+            if min_arm < 0.14 and min_sh > min_arm + 0.08:
+                return True
+
+    return False
+
+
 def filter_active_detections(detections, persons, context_detections, threshold, settings=None):
-    """Filter raw candidates by threshold, enabled_classes, and male-chest suppression.
+    """Filter raw candidates by threshold, enabled_classes, male-chest, and limb false-positive filters.
 
     `MALE_BREAST_EXPOSED` is never allowed through regardless of settings.
     """
     cfg = settings or {}
     enabled = set(cfg.get("enabled_classes") or ALLOWED_BLUR_CLASSES) & ALLOWED_BLUR_CLASSES
     suppress_male = bool(cfg.get("suppress_male_chest", True))
+    suppress_limb = bool(cfg.get("suppress_limb_fp", True))
 
     active = [d for d in detections if d["score"] >= threshold and d["label"] in enabled]
-    if not active or not suppress_male or not context_detections:
+    if not active:
         return active
 
-    # Suppress image-wide or per-person false FEMALE_BREAST_EXPOSED on male subjects
     if not persons:
-        has_male_ctx = any(
-            (c["label"] == "MALE_BREAST_EXPOSED" and c["score"] >= 0.25)
-            or (c["label"] == "FACE_MALE" and c["score"] >= 0.50)
-            for c in context_detections
-        )
-        has_female_face = any(c["label"] == "FACE_FEMALE" and c["score"] >= 0.40 for c in context_detections)
-        if has_male_ctx and not has_female_face:
-            return [d for d in active if not (d["label"] == "FEMALE_BREAST_EXPOSED" and d["score"] < 0.55)]
+        if suppress_male and context_detections:
+            has_male_ctx = any(
+                (c["label"] == "MALE_BREAST_EXPOSED" and c["score"] >= 0.25)
+                or (c["label"] == "FACE_MALE" and c["score"] >= 0.50)
+                for c in context_detections
+            )
+            has_female_face = any(c["label"] == "FACE_FEMALE" and c["score"] >= 0.40 for c in context_detections)
+            if has_male_ctx and not has_female_face:
+                return [d for d in active if not (d["label"] == "FEMALE_BREAST_EXPOSED" and d["score"] < 0.55)]
         return active
 
-    assigned_ctx, _ = assign_detections_to_persons(context_detections, persons)
+    assigned_ctx, _ = assign_detections_to_persons(context_detections or [], persons)
     assigned_act, orphans = assign_detections_to_persons(active, persons)
 
     kept = list(orphans)
     for i, person_dets in assigned_act.items():
-        if _person_appears_male(assigned_ctx.get(i, [])):
-            for d in person_dets:
-                if d["label"] == "FEMALE_BREAST_EXPOSED" and d["score"] < 0.55:
-                    continue
-                kept.append(d)
-        else:
-            kept.extend(person_dets)
+        person = persons[i]
+        is_male = suppress_male and _person_appears_male(assigned_ctx.get(i, []))
+        for d in person_dets:
+            if is_male and d["label"] == "FEMALE_BREAST_EXPOSED" and d["score"] < 0.55:
+                continue
+            if suppress_limb and is_limb_false_positive(d, person):
+                continue
+            kept.append(d)
     return kept
 
 
@@ -341,7 +392,37 @@ def chest_span_ellipse(person, breast_det, img_shape):
     return None
 
 
-def plan_safety_regions(detections, persons, img_shape, threshold, settings=None, context_detections=None):
+def ellipse_bounding_box(reg, img_shape):
+    """Return clamped [x1, y1, x2, y2] bounding box for an oriented ellipse region."""
+    img_h, img_w = img_shape[:2]
+    cx, cy = reg["center"]
+    rx, ry = float(reg["semi_x"]), float(reg["semi_y"])
+    rad = math.radians(float(reg.get("angle_deg", 0.0)))
+    cos_a, sin_a = math.cos(rad), math.sin(rad)
+    hx = math.hypot(rx * cos_a, ry * sin_a)
+    hy = math.hypot(rx * sin_a, ry * cos_a)
+    x1, y1, x2, y2 = cx - hx, cy - hy, cx + hx, cy + hy
+    if reg.get("clip_box"):
+        cbx1, cby1, cbx2, cby2 = reg["clip_box"]
+        x1, y1 = max(x1, cbx1), max(y1, cby1)
+        x2, y2 = min(x2, cbx2), min(y2, cby2)
+    return [
+        int(max(0, math.floor(x1))),
+        int(max(0, math.floor(y1))),
+        int(min(img_w, math.ceil(x2))),
+        int(min(img_h, math.ceil(y2))),
+    ]
+
+
+def plan_safety_regions(
+    detections,
+    persons,
+    img_shape,
+    threshold,
+    settings=None,
+    context_detections=None,
+    active_override=None,
+):
     """Plan pelvis safety-net ellipses and both-breasts chest spans from active detections + persons.
 
     Returns (extra_regions, qc_flags).
@@ -351,7 +432,11 @@ def plan_safety_regions(detections, persons, img_shape, threshold, settings=None
     chest_enabled = bool(cfg.get("chest_span", True))
     genital_ok_score = float(cfg.get("genital_ok_score", GENITAL_OK_SCORE))
 
-    active = filter_active_detections(detections, persons, context_detections, threshold, settings=cfg)
+    active = (
+        list(active_override)
+        if active_override is not None
+        else filter_active_detections(detections, persons, context_detections, threshold, settings=cfg)
+    )
     if not active:
         return [], []
 
@@ -372,6 +457,7 @@ def plan_safety_regions(detections, persons, img_shape, threshold, settings=None
             )
             if has_trigger and not has_strong_genitals:
                 ell = pelvis_ellipse(person, mine, threshold, img_shape)
+                ell["box"] = ellipse_bounding_box(ell, img_shape)
                 extra_regions.append(ell)
                 if "pelvis_safety_net" not in qc_flags:
                     qc_flags.append("pelvis_safety_net")
@@ -383,6 +469,7 @@ def plan_safety_regions(detections, persons, img_shape, threshold, settings=None
                 if det["label"] == "FEMALE_BREAST_EXPOSED":
                     span = chest_span_ellipse(person, det, img_shape)
                     if span is not None:
+                        span["box"] = ellipse_bounding_box(span, img_shape)
                         extra_regions.append(span)
                         if "chest_span" not in qc_flags:
                             qc_flags.append("chest_span")

@@ -40,6 +40,15 @@ if [ ! -f "models/yolov8n-pose.onnx" ]; then
     echo "Error: models/yolov8n-pose.onnx is missing."
     exit 1
 fi
+if [ ! -f "models/yolov8n-seg.onnx" ]; then
+    echo "Error: models/yolov8n-seg.onnx is missing."
+    exit 1
+fi
+
+EXTRA_MODELS=()
+if [ -f "models/640m.onnx" ] && [ -s "models/640m.onnx" ]; then
+    EXTRA_MODELS=(--add-data "models/640m.onnx:models")
+fi
 
 MIN_MACOS=$("$PY" -c "from config import MIN_MACOS; print(MIN_MACOS)")
 
@@ -58,6 +67,8 @@ echo "Compiling BlurStudio.app..."
     --add-data "web:web" \
     --add-data "models/320n.onnx:models" \
     --add-data "models/yolov8n-pose.onnx:models" \
+    --add-data "models/yolov8n-seg.onnx:models" \
+    ${EXTRA_MODELS[@]+"${EXTRA_MODELS[@]}"} \
     --hidden-import "cv2" \
     --hidden-import "numpy" \
     --hidden-import "PIL.Image" \

@@ -64,8 +64,16 @@
                 <div class="settings-grid" id="settings-body">
                     <div class="settings-group">
                         <div class="settings-group-title">
-                            <span>Target classes</span>
+                            <span>Model &amp; Target classes</span>
                             <span class="badge-excluded">Male chest: Excluded</span>
+                        </div>
+                        <div class="model-select-row">
+                            <select id="set-model-mode" class="select-input" aria-label="Detection model mode">
+                                <option value="320n_hq">NudeNet 320n · High Quality (+ Person Crops)</option>
+                                <option value="320n_fast">NudeNet 320n · Fast</option>
+                                <option value="640m">NudeNet 640m · High Accuracy</option>
+                            </select>
+                            <button type="button" class="btn btn-secondary btn-sm" id="btn-load-640m" title="Load external 640m.onnx file">Load 640m.onnx</button>
                         </div>
                         <div class="class-checkboxes" id="settings-classes">
                             <label class="check-item"><input type="checkbox" value="BUTTOCKS_EXPOSED" checked> <span>Buttocks</span></label>
@@ -81,6 +89,8 @@
                         <label class="check-item"><input type="checkbox" id="set-pelvis-safety" checked> <span>Pelvis safety net (profile / buttocks → genitals)</span></label>
                         <label class="check-item"><input type="checkbox" id="set-chest-span" checked> <span>Expand breast detection to both breasts</span></label>
                         <label class="check-item"><input type="checkbox" id="set-suppress-male" checked> <span>Suppress false female-chest hits on men</span></label>
+                        <label class="check-item"><input type="checkbox" id="set-suppress-limb" checked> <span>Filter limb false positives (arms / elbows / knees)</span></label>
+                        <label class="check-item"><input type="checkbox" id="set-use-segmentation" checked> <span>Clip blur to person silhouette (YOLOv8-seg)</span></label>
                         <div class="param-row">
                             <label for="set-genital-cutoff">Genital safety cutoff</label>
                             <span class="param-val" id="val-genital-cutoff">0.35</span>
@@ -167,6 +177,9 @@
                         <button type="button" class="toggle-btn active" id="btn-view-side" data-mode="side">Side-by-side</button>
                         <button type="button" class="toggle-btn" id="btn-view-slider" data-mode="slider">Compare slider</button>
                     </div>
+                    <button type="button" class="btn btn-secondary btn-sm active-toggle" id="btn-toggle-boxes" title="Show/hide clickable region boxes (B)">Boxes</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-add-box-mode" title="Drag on Blurred photo to add manual blur box">+ Add box</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-regions" hidden title="Reset manual edits for this photo">Reset edits</button>
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-modal-prev" title="Previous (Left arrow)">←</button>
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-modal-next" title="Next (Right arrow)">→</button>
                     <button type="button" class="btn btn-primary btn-sm" id="btn-modal-save" title="Save this photo (S)">Save</button>
@@ -184,9 +197,13 @@
                         </div>
                     </figure>
                     <figure class="compare-pane">
-                        <figcaption>Blurred</figcaption>
+                        <figcaption>Blurred <span class="pane-hint" id="modal-edit-hint">(click box to ignore/restore)</span></figcaption>
                         <div class="pane-img-wrap">
-                            <img id="modal-blurred-img" alt="Blurred photo">
+                            <div class="blur-stage" id="blur-stage">
+                                <img id="modal-blurred-img" alt="Blurred photo" draggable="false">
+                                <div class="region-overlay" id="region-overlay"></div>
+                                <div class="draw-rect" id="draw-rect" hidden></div>
+                            </div>
                         </div>
                     </figure>
                 </div>

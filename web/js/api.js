@@ -38,6 +38,14 @@ export function updateSettings(settings) {
     return postJson('/api/settings', settings);
 }
 
+export function loadExternalModel(path = '') {
+    return postJson('/api/load-model', path ? { path } : {});
+}
+
+export function updateRegions(imageId, payload) {
+    return postJson(`/api/images/${encodeURIComponent(imageId)}/regions`, payload);
+}
+
 export function getImages() {
     return requestJson('/api/images');
 }

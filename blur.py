@@ -1,4 +1,4 @@
-"""Blur Studio — irreversible pixel-baked region anonymization."""
+"""Blur Studio — irreversible pixel-baked region anonymization with optional silhouette clipping."""
 
 import math
 
@@ -64,8 +64,33 @@ def _pixelate_and_blur(patch, pixel_blocks=BLUR_PIXEL_BLOCKS):
     return cv2.resize(blurred_work, (pw, ph), interpolation=cv2.INTER_CUBIC)
 
 
-def _blend_ellipse_region(out, src_img, cx, cy, rx, ry, angle_deg, clip_box=None, pixel_blocks=BLUR_PIXEL_BLOCKS):
-    """Pixelate+blur an oriented ellipse from `src_img` and composite onto `out`."""
+def _prepare_soft_person_mask(person_mask):
+    """Dilate and soften binary person mask into float32 [0..1] for smooth silhouette clipping."""
+    if person_mask is None:
+        return None
+    h, w = person_mask.shape[:2]
+    if not np.any(person_mask):
+        return None
+    pad = max(4, int(round(min(h, w) * 0.008)))
+    k = 2 * pad + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    dilated = cv2.dilate(person_mask, kernel)
+    return cv2.GaussianBlur(dilated.astype(np.float32) / 255.0, (0, 0), sigmaX=max(2.0, pad * 0.5))
+
+
+def _blend_ellipse_region(
+    out,
+    src_img,
+    cx,
+    cy,
+    rx,
+    ry,
+    angle_deg,
+    clip_box=None,
+    pixel_blocks=BLUR_PIXEL_BLOCKS,
+    soft_person_mask=None,
+):
+    """Blur an oriented ellipse from `src_img` and composite onto `out`."""
     h, w = out.shape[:2]
     rx = max(2.0, float(rx))
     ry = max(2.0, float(ry))
@@ -116,7 +141,6 @@ def _blend_ellipse_region(out, src_img, cx, cy, rx, ry, angle_deg, clip_box=None
     alpha = t * t * (3.0 - 2.0 * t)
 
     if clip_box is not None:
-        # Soften edges if the ellipse touches clip_box so no hard seam appears
         fade = 6.0
         dist_left = (np.arange(pw, dtype=np.float32) + 1.0) / fade
         dist_right = (pw - np.arange(pw, dtype=np.float32)) / fade
@@ -135,6 +159,12 @@ def _blend_ellipse_region(out, src_img, cx, cy, rx, ry, angle_deg, clip_box=None
         clip_taper = np.clip(np.minimum(edge_x, edge_y), 0.0, 1.0)
         alpha = alpha * clip_taper
 
+    if soft_person_mask is not None:
+        mask_roi = soft_person_mask[ey1:ey2, ex1:ex2]
+        # Only clip to person silhouette when the mask actually covers a meaningful share of the region
+        if float(np.mean(mask_roi > 0.2)) >= 0.15:
+            alpha = alpha * mask_roi
+
     alpha = alpha[..., None]
 
     base = out[ey1:ey2, ex1:ex2].astype(np.float32)
@@ -148,21 +178,22 @@ def apply_blur(
     extra_regions=None,
     expand_ratio=BLUR_EXPAND_RATIO,
     pixel_blocks=BLUR_PIXEL_BLOCKS,
+    person_mask=None,
+    manual_boxes=None,
 ):
-    """Return a copy of `img_bgr` with each detection and safety region permanently blurred.
+    """Return a copy of `img_bgr` with detections, safety regions, and manual boxes permanently blurred.
 
-    - If both `detections` and `extra_regions` are empty, returns an identical copy.
-    - Box detections expand by `expand_ratio` (default 30%, min 12 px), pixelate to `pixel_blocks`
-      blocks, apply strong Gaussian, and composite via a feathered ellipse covering the box.
-    - Extra regions (pelvis safety ellipses, both-breasts chest spans) render as oriented
-      feathered ellipses clipped to the person bounds.
+    - Automatic detections & safety regions are clipped to `person_mask` when provided.
+    - `manual_boxes` are never clipped by `person_mask` so user-drawn boxes always blur as drawn.
     """
     out = img_bgr.copy()
-    if not detections and not extra_regions:
+    if not detections and not extra_regions and not manual_boxes:
         return out
 
     h, w = out.shape[:2]
     ratio = max(0.05, float(expand_ratio))
+    soft_mask = _prepare_soft_person_mask(person_mask)
+
     for det in detections or ():
         raw_box = det["box"] if isinstance(det, dict) else det
         orig = clamp_box(raw_box, w, h)
@@ -176,7 +207,18 @@ def apply_blur(
         ry = max(bh * 0.5 + 8.0, BLUR_ELLIPSE_SCALE * (bh * (1.0 + ratio) * 0.5))
         cx = (x1 + x2) * 0.5
         cy = (y1 + y2) * 0.5
-        _blend_ellipse_region(out, img_bgr, cx, cy, rx, ry, 0.0, clip_box=None, pixel_blocks=pixel_blocks)
+        _blend_ellipse_region(
+            out,
+            img_bgr,
+            cx,
+            cy,
+            rx,
+            ry,
+            0.0,
+            clip_box=None,
+            pixel_blocks=pixel_blocks,
+            soft_person_mask=soft_mask,
+        )
 
     for reg in extra_regions or ():
         cx, cy = reg["center"]
@@ -190,6 +232,32 @@ def apply_blur(
             float(reg.get("angle_deg", 0.0)),
             clip_box=reg.get("clip_box"),
             pixel_blocks=pixel_blocks,
+            soft_person_mask=soft_mask,
+        )
+
+    for mbox in manual_boxes or ():
+        raw_box = mbox["box"] if isinstance(mbox, dict) else mbox
+        orig = clamp_box(raw_box, w, h)
+        if orig is None:
+            continue
+        x1, y1, x2, y2 = orig
+        bw = x2 - x1
+        bh = y2 - y1
+        rx = max(bw * 0.5 + 6.0, bw * 0.72)
+        ry = max(bh * 0.5 + 6.0, bh * 0.72)
+        cx = (x1 + x2) * 0.5
+        cy = (y1 + y2) * 0.5
+        _blend_ellipse_region(
+            out,
+            img_bgr,
+            cx,
+            cy,
+            rx,
+            ry,
+            0.0,
+            clip_box=None,
+            pixel_blocks=pixel_blocks,
+            soft_person_mask=None,
         )
 
     return out
